@@ -97,6 +97,52 @@ def test_connection():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/list-methods")
+def list_methods():
+    """
+    Lists all available SOAP methods in both Admin and Configuration services.
+    This helps identify the correct method names for your Five9 instance.
+    """
+    admin_client, config_client = get_five9_clients()
+    
+    try:
+        # Extract method names from Admin service
+        admin_methods = []
+        if hasattr(admin_client.wsdl, 'services') and len(admin_client.wsdl.services) > 0:
+            service = admin_client.wsdl.services[0]
+            if hasattr(service, 'ports') and len(service.ports) > 0:
+                port = service.ports[0]
+                if hasattr(port, 'binding') and hasattr(port.binding, '_operations'):
+                    admin_methods = sorted([op.name for op in port.binding._operations.values()])
+        
+        # Extract method names from Configuration service
+        config_methods = []
+        if hasattr(config_client.wsdl, 'services') and len(config_client.wsdl.services) > 0:
+            service = config_client.wsdl.services[0]
+            if hasattr(service, 'ports') and len(service.ports) > 0:
+                port = service.ports[0]
+                if hasattr(port, 'binding') and hasattr(port.binding, '_operations'):
+                    config_methods = sorted([op.name for op in port.binding._operations.values()])
+        
+        logger.info(f"Found {len(admin_methods)} Admin methods and {len(config_methods)} Config methods")
+        
+        return {
+            "admin_service": {
+                "wsdl": ADMIN_WSDL,
+                "method_count": len(admin_methods),
+                "methods": admin_methods
+            },
+            "configuration_service": {
+                "wsdl": CONFIG_WSDL,
+                "method_count": len(config_methods),
+                "methods": config_methods
+            }
+        }
+    except Exception as e:
+        logger.error(f"Failed to list methods: {e}")
+        raise HTTPException(status_code=500, detail=f"Failed to list methods: {e}")
+
+
 @app.post("/api/configure")
 def configure(payload: dict):
     """
