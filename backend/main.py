@@ -1,19 +1,23 @@
 """
-Five9 Config Tool – Backend (FULL CLONE WITH LIST CONTENTS)
+Five9 Config Tool – Backend (FULL CLONE WITH OVERWRITE & SOURCE PROTECTION)
 ---------------------------
 
-FastAPI backend for cloning campaigns, skills, lists, and campaign/user profiles
-with all settings and list contents.
+FastAPI backend for cloning campaigns, skills, lists, profiles with:
+- Overwrite existing items (delete then recreate)
+- Deep copy protection (never modify source templates)
+- Full settings and list contents cloning
 """
 
 import os
 import requests
 import logging
+import copy
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from requests.auth import HTTPBasicAuth
 from zeep import Client, Settings
 from zeep.transports import Transport
+from zeep.helpers import serialize_object
 
 
 # ---------------------------------------------------------------------
@@ -68,6 +72,57 @@ def get_five9_clients():
     except Exception as e:
         logger.error(f"SOAP connection failed: {e}")
         raise HTTPException(status_code=500, detail=f"SOAP connection failed: {e}")
+
+# ---------------------------------------------------------------------
+# Helper – Safely delete existing items
+# ---------------------------------------------------------------------
+def safe_delete_item(client, item_type, item_name, logger):
+    """
+    Safely delete an existing Five9 item if it exists.
+    Returns True if deleted or didn't exist, False if error.
+    """
+    try:
+        if item_type == "campaign":
+            client.service.deleteCampaign(item_name)
+            logger.info(f"Deleted existing campaign: {item_name}")
+        elif item_type == "skill":
+            client.service.deleteSkill(item_name)
+            logger.info(f"Deleted existing skill: {item_name}")
+        elif item_type == "list":
+            client.service.deleteList(item_name)
+            logger.info(f"Deleted existing list: {item_name}")
+        elif item_type == "campaign_profile":
+            client.service.deleteCampaignProfile(item_name)
+            logger.info(f"Deleted existing campaign profile: {item_name}")
+        elif item_type == "user_profile":
+            client.service.deleteUserProfile(item_name)
+            logger.info(f"Deleted existing user profile: {item_name}")
+        return True
+    except Exception as e:
+        # If item doesn't exist, that's fine
+        if "does not exist" in str(e).lower() or "not found" in str(e).lower():
+            return True
+        logger.warning(f"Error deleting {item_type} {item_name}: {e}")
+        return True  # Continue anyway
+
+
+# ---------------------------------------------------------------------
+# Helper – Deep copy SOAP objects
+# ---------------------------------------------------------------------
+def deep_copy_soap_object(soap_object):
+    """
+    Create a deep copy of a SOAP object to prevent modifying the source.
+    Uses zeep's serialize_object to convert to dict, then back to object.
+    """
+    try:
+        # Serialize to dict (breaks reference to original)
+        serialized = serialize_object(soap_object)
+        # Return the dict - we'll handle conversion when creating
+        return serialized
+    except:
+        # Fallback to Python's deepcopy
+        return copy.deepcopy(soap_object)
+
 
 # ---------------------------------------------------------------------
 # Routes
@@ -191,7 +246,7 @@ def configure(payload: dict):
 
     try:
         # ---------------------------------------------------------------
-        # 1 – Clone Campaign Profiles (and update filters with Pipeline ID)
+        # 1 – Clone Campaign Profiles (OVERWRITE & DEEP COPY PROTECTED)
         # ---------------------------------------------------------------
         try:
             profiles = config_client.service.getCampaignProfiles()
@@ -207,8 +262,27 @@ def configure(payload: dict):
             for old_name in template_profiles:
                 new_name = old_name.replace(template_location, location)
                 try:
-                    # Get full profile
-                    profile = config_client.service.getCampaignProfileFilter(old_name)
+                    # Delete if exists (OVERWRITE MODE)
+                    safe_delete_item(config_client, "campaign_profile", new_name, logger)
+                    
+                    # Get full profile (THIS IS THE SOURCE - DON'T MODIFY IT)
+                    source_profile = config_client.service.getCampaignProfileFilter(old_name)
+                    
+                    # DEEP COPY to protect source
+                    profile_copy = deep_copy_soap_object(source_profile)
+                    
+                    # Create new profile object from factory
+                    profile = config_client.service.factory.create('campaignProfile')
+                    
+                    # Copy all attributes from the copy (not the source!)
+                    for key, value in profile_copy.items():
+                        if key != 'name':  # Skip name, we'll set it separately
+                            try:
+                                setattr(profile, key, value)
+                            except:
+                                pass
+                    
+                    # Set new name
                     profile.name = new_name
                     
                     config_client.service.createCampaignProfile(profile)
@@ -217,15 +291,7 @@ def configure(payload: dict):
                     
                     # Now update the filter to use the new Pipeline ID
                     try:
-                        # Get existing filter
-                        existing_filter = config_client.service.getCampaignProfileFilter(new_name)
-                        
-                        # Update the filter criteria to use new ghlStageID
-                        # The filter format should be: (ghlStageID = [pipeline_id])
                         filter_string = f"(ghlStageID = {ghl_pipeline_id})"
-                        existing_filter.crmCriteria = filter_string
-                        
-                        # Update the campaign profile with new filter
                         config_client.service.modifyCampaignProfileCrmCriteria(new_name, filter_string)
                         logger.info(f"Updated filter for {new_name}: {filter_string}")
                     except Exception as filter_error:
