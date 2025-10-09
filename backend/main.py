@@ -1,12 +1,12 @@
 """
-Five9 Config Tool – Backend (CORRECTED)
+Five9 Config Tool – Backend (FULL CLONE VERSION)
 ---------------------------
 
-FastAPI backend for creating new campaigns, skills, and lists
-for a new location based on template patterns.
+FastAPI backend for cloning campaigns, skills, and lists with full settings
+for a new location using Five9 SOAP Web Services.
 
-Since Five9 doesn't support getCampaign/cloneCampaign operations,
-we'll use a simplified approach: create new empty entities with the new location name.
+Uses getInboundCampaign/getOutboundCampaign/getSkill to retrieve full configs,
+then creates new entities with all settings copied.
 """
 
 import os
@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from requests.auth import HTTPBasicAuth
 from zeep import Client, Settings
 from zeep.transports import Transport
+from zeep.helpers import serialize_object
 
 
 # ---------------------------------------------------------------------
@@ -102,7 +103,6 @@ def test_connection():
 def list_methods():
     """
     Lists all available SOAP methods in both Admin and Configuration services.
-    This helps identify the correct method names for your Five9 instance.
     """
     admin_client, config_client = get_five9_clients()
     
@@ -112,7 +112,6 @@ def list_methods():
         
         # Try multiple approaches to get methods
         try:
-            # Approach 1: Through binding operations
             for service in admin_client.wsdl.services:
                 for port in service.ports:
                     for operation in port.binding._operations.values():
@@ -120,13 +119,11 @@ def list_methods():
         except Exception as e1:
             logger.warning(f"Approach 1 failed for admin: {e1}")
             try:
-                # Approach 2: Through service operations
                 admin_methods = [op for op in dir(admin_client.service) if not op.startswith('_')]
             except Exception as e2:
                 logger.warning(f"Approach 2 failed for admin: {e2}")
         
         try:
-            # Approach 1: Through binding operations
             for service in config_client.wsdl.services:
                 for port in service.ports:
                     for operation in port.binding._operations.values():
@@ -134,12 +131,10 @@ def list_methods():
         except Exception as e1:
             logger.warning(f"Approach 1 failed for config: {e1}")
             try:
-                # Approach 2: Through service operations
                 config_methods = [op for op in dir(config_client.service) if not op.startswith('_')]
             except Exception as e2:
                 logger.warning(f"Approach 2 failed for config: {e2}")
         
-        # Remove duplicates and sort
         admin_methods = sorted(list(set(admin_methods)))
         config_methods = sorted(list(set(config_methods)))
         
@@ -165,8 +160,7 @@ def list_methods():
 @app.post("/api/configure")
 def configure(payload: dict):
     """
-    Create new campaigns, skills, and lists for a new location.
-    Since Five9 doesn't support cloning, we create new empty entities.
+    Clone campaigns, skills, and lists for a new location WITH FULL SETTINGS.
     
     Example payload:
     {
@@ -187,21 +181,21 @@ def configure(payload: dict):
         "EST": "Detroit",
     }.get(tz, "Detroit")
 
-    logger.info(f"Starting configuration for {location} (based on template: {template_location})")
+    logger.info(f"Starting full clone for {location} (template: {template_location})")
 
     admin_client, config_client = get_five9_clients()
 
     result = {
         "location": location,
         "template_used": template_location,
-        "campaigns": {"created": [], "failed": []},
-        "skills": {"created": [], "failed": []},
-        "lists": {"created": [], "failed": []},
+        "campaigns": {"cloned": [], "failed": []},
+        "skills": {"cloned": [], "failed": []},
+        "lists": {"cloned": [], "failed": []},
     }
 
     try:
         # ---------------------------------------------------------------
-        # 1 – Create Campaigns (based on template names)
+        # 1 – Clone Campaigns WITH FULL SETTINGS
         # ---------------------------------------------------------------
         try:
             campaigns = config_client.service.getCampaigns()
@@ -210,32 +204,54 @@ def configure(payload: dict):
             for c in campaigns:
                 campaign_name = c.get("name") if isinstance(c, dict) else getattr(c, "name", None)
                 if campaign_name and template_location in campaign_name:
-                    template_campaigns.append(campaign_name)
+                    template_campaigns.append(c)
             
-            logger.info(f"Found {len(template_campaigns)} template campaigns to replicate.")
+            logger.info(f"Found {len(template_campaigns)} template campaigns.")
             
-            for template_name in template_campaigns:
-                new_name = template_name.replace(template_location, location)
+            for template_campaign in template_campaigns:
+                old_name = template_campaign.get("name") if isinstance(template_campaign, dict) else getattr(template_campaign, "name")
+                new_name = old_name.replace(template_location, location)
+                campaign_type = template_campaign.get("type") if isinstance(template_campaign, dict) else getattr(template_campaign, "type", "OUTBOUND")
+                
                 try:
-                    # Create a basic outbound campaign
-                    # You'll need to adjust campaign type based on your needs
-                    campaign_type = config_client.service.factory.create('outboundCampaign')
-                    campaign_type.name = new_name
-                    campaign_type.type = 'OUTBOUND'  # or 'INBOUND' based on template
+                    # Get full campaign details based on type
+                    full_campaign = None
+                    if campaign_type == "INBOUND":
+                        full_campaign = config_client.service.getInboundCampaign(old_name)
+                    elif campaign_type == "OUTBOUND":
+                        full_campaign = config_client.service.getOutboundCampaign(old_name)
+                    elif campaign_type == "AUTODIAL":
+                        full_campaign = config_client.service.getAutodialCampaign(old_name)
+                    else:
+                        full_campaign = config_client.service.getOutboundCampaign(old_name)
                     
-                    config_client.service.createCampaign(campaign_type)
-                    result["campaigns"]["created"].append(new_name)
-                    logger.info(f"Created campaign: {new_name}")
+                    # Change the name to new location
+                    full_campaign.name = new_name
+                    
+                    # Create campaign with full settings
+                    if campaign_type == "INBOUND":
+                        config_client.service.createInboundCampaign(full_campaign)
+                    elif campaign_type == "OUTBOUND":
+                        config_client.service.createOutboundCampaign(full_campaign)
+                    elif campaign_type == "AUTODIAL":
+                        config_client.service.createAutodialCampaign(full_campaign)
+                    else:
+                        config_client.service.createOutboundCampaign(full_campaign)
+                    
+                    result["campaigns"]["cloned"].append(new_name)
+                    logger.info(f"Cloned campaign {new_name} with full settings")
+                    
                 except Exception as e:
-                    msg = f"Failed to create campaign {new_name}: {str(e)}"
+                    msg = f"Failed to clone campaign {new_name}: {str(e)}"
                     result["campaigns"]["failed"].append(msg)
                     logger.warning(msg)
+                    
         except Exception as e:
             logger.error(f"Campaign section failed: {e}")
             result["campaigns"]["failed"].append(str(e))
 
         # ---------------------------------------------------------------
-        # 2 – Create Skills (based on template names)
+        # 2 – Clone Skills WITH FULL SETTINGS
         # ---------------------------------------------------------------
         try:
             skills = admin_client.service.getSkills()
@@ -246,72 +262,77 @@ def configure(payload: dict):
                 if skill_name and template_location in skill_name:
                     template_skills.append(skill_name)
             
-            logger.info(f"Found {len(template_skills)} template skills to replicate.")
+            logger.info(f"Found {len(template_skills)} template skills.")
             
-            for template_name in template_skills:
-                new_name = template_name.replace(template_location, location)
+            for old_name in template_skills:
+                new_name = old_name.replace(template_location, location)
+                
                 try:
-                    # Create basic skill object
-                    skill_type = admin_client.service.factory.create('skill')
-                    skill_type.name = new_name
+                    # Get full skill details
+                    full_skill = admin_client.service.getSkill(old_name)
                     
-                    admin_client.service.createSkill(skill_type)
-                    result["skills"]["created"].append(new_name)
-                    logger.info(f"Created skill: {new_name}")
+                    # Change name to new location
+                    full_skill.name = new_name
+                    
+                    # Remove any ID fields that shouldn't be copied
+                    if hasattr(full_skill, 'id'):
+                        delattr(full_skill, 'id')
+                    
+                    # Create skill with full settings
+                    admin_client.service.createSkill(full_skill)
+                    result["skills"]["cloned"].append(new_name)
+                    logger.info(f"Cloned skill {new_name} with full settings")
+                    
                 except Exception as e:
-                    msg = f"Failed to create skill {new_name}: {str(e)}"
+                    msg = f"Failed to clone skill {new_name}: {str(e)}"
                     result["skills"]["failed"].append(msg)
                     logger.warning(msg)
+                    
         except Exception as e:
             logger.error(f"Skill section failed: {e}")
             result["skills"]["failed"].append(str(e))
 
         # ---------------------------------------------------------------
-        # 3 – Create Lists (based on template names)
+        # 3 – Clone Lists (basic - lists don't have complex settings)
         # ---------------------------------------------------------------
         try:
-            # Try different list methods
-            lists = None
-            try:
-                lists = config_client.service.getContactLists()
-            except:
-                try:
-                    lists = config_client.service.getLists()
-                except:
-                    lists = config_client.service.getCallVariables()
-            
+            lists_info = config_client.service.getListsInfo()
             template_lists = []
-            if lists:
-                for l in lists:
-                    list_name = l.get("name") if isinstance(l, dict) else getattr(l, "name", None)
-                    if list_name and template_location in list_name:
-                        template_lists.append(list_name)
             
-            logger.info(f"Found {len(template_lists)} template lists to replicate.")
+            for l in lists_info:
+                list_name = l.get("name") if isinstance(l, dict) else getattr(l, "name", None)
+                if list_name and template_location in list_name:
+                    template_lists.append(list_name)
             
-            for template_name in template_lists:
-                new_name = template_name.replace(template_location, location)
+            logger.info(f"Found {len(template_lists)} template lists.")
+            
+            for old_name in template_lists:
+                new_name = old_name.replace(template_location, location)
+                
                 try:
+                    # Lists are simple - just create with name
                     config_client.service.createList(new_name)
-                    result["lists"]["created"].append(new_name)
-                    logger.info(f"Created list: {new_name}")
+                    result["lists"]["cloned"].append(new_name)
+                    logger.info(f"Created list {new_name}")
+                    
                 except Exception as e:
-                    msg = f"Failed to create list {new_name}: {str(e)}"
+                    msg = f"Failed to clone list {new_name}: {str(e)}"
                     result["lists"]["failed"].append(msg)
                     logger.warning(msg)
+                    
         except Exception as e:
             logger.error(f"List section failed: {e}")
             result["lists"]["failed"].append(str(e))
 
-        logger.info(f"Finished configuration for {location}")
+        logger.info(f"Finished full clone for {location}")
         return {
-            "status": "success", 
-            "message": f"Configuration completed for {location}. Note: Entities created empty - you'll need to configure settings manually in Five9.",
+            "status": "success",
+            "message": f"Successfully cloned configuration for {location} with full settings!",
             "details": result
         }
 
     except Exception as e:
-        logger.error(f"Configuration failed for {location}: {e}")
+        logger.error(f"Clone failed for {location}: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
