@@ -1,5 +1,5 @@
 """
-Five9 Config Tool – Backend (COMPLETE FIX)
+Five9 Config Tool – Backend (COMPLETE FIX v3)
 ---------------------------
 
 Fixes:
@@ -8,6 +8,13 @@ Fixes:
 - Overwrite mode deletes existing items first
 - Deep copy protection for source templates
 - List content copying for Manual lists
+- Fixed CRM criteria grouping for campaign profiles
+- Fixed user profile role requirement
+- Fixed skill creation syntax
+- Fixed list content copying with proper lookup criteria
+- Assigns Location_Leads list to campaigns (excluding Manual, DNIS, Inbound)
+- Assigns Location_Manual_Outbound list to Location_Manual_Outbound campaign
+- Assigns skills to all newly created campaigns
 """
 
 import os
@@ -162,7 +169,12 @@ def configure(payload: dict):
         "skills": {"cloned": [], "failed": []},
         "campaigns": {"cloned": [], "failed": []},
         "lists": {"cloned": [], "failed": []},
+        "assignments": {"lists": [], "skills": [], "failed": []},
     }
+
+    # Track created items for later assignment
+    created_campaigns = []
+    created_skills = []
 
     try:
         # ---------------------------------------------------------------
@@ -205,11 +217,22 @@ def configure(payload: dict):
                     result["campaign_profiles"]["cloned"].append(new_name)
                     logger.info(f"✓ Cloned campaign profile: {new_name}")
                     
-                    # Update filter with Pipeline ID
+                    # Update filter with Pipeline ID using proper CRM criteria grouping
                     try:
-                        filter_string = f"(ghlStageID = {ghl_pipeline_id})"
-                        config_client.service.modifyCampaignProfileCrmCriteria(new_name, filter_string)
-                        logger.info(f"✓ Updated filter: {filter_string}")
+                        # Create proper CRM criteria grouping
+                        criteria_grouping = config_client.type_factory('ns0').crmCriteriaGrouping()
+                        criteria_grouping.type = 'AND'  # Use AND logic for criteria
+                        
+                        # Create the criteria
+                        criteria = config_client.type_factory('ns0').crmCriteria()
+                        criteria.field = 'ghlStageID'
+                        criteria.operator = 'EQUAL_TO'
+                        criteria.value = str(ghl_pipeline_id)
+                        
+                        criteria_grouping.criteria = [criteria]
+                        
+                        config_client.service.modifyCampaignProfileCrmCriteria(new_name, criteria_grouping)
+                        logger.info(f"✓ Updated filter with pipeline ID: {ghl_pipeline_id}")
                     except Exception as fe:
                         logger.warning(f"Could not update filter: {fe}")
                     
@@ -264,6 +287,14 @@ def configure(payload: dict):
                         if hasattr(source_profile, attr):
                             setattr(user_profile, attr, getattr(source_profile, attr))
                     
+                    # FIXED: Copy roles from source (required!)
+                    if hasattr(source_profile, 'roles') and source_profile.roles:
+                        user_profile.roles = source_profile.roles
+                    else:
+                        # If no roles in source, assign a default role
+                        user_profile.roles = ['Agent']
+                        logger.info(f"No roles in source, using default: Agent")
+                    
                     # Set lookup condition with GHL Location ID
                     user_profile.crmLookupCondition = f"(ghlLocationId = {ghl_location_id})"
                     
@@ -308,7 +339,7 @@ def configure(payload: dict):
                     # Get source (DON'T MODIFY)
                     source_skill = admin_client.service.getSkill(old_name)
                     
-                    # Create new skill - CORRECT: (skill_object, empty_user_list)
+                    # Create new skill
                     skill = admin_client.type_factory('ns0').skill()
                     skill.name = new_name
                     
@@ -317,9 +348,10 @@ def configure(payload: dict):
                         if hasattr(source_skill, attr):
                             setattr(skill, attr, getattr(source_skill, attr))
                     
-                    # CORRECT SYNTAX: createSkill(skill, [])
-                    admin_client.service.createSkill(skill, [])
+                    # FIXED: Correct syntax for createSkill
+                    admin_client.service.createSkill(skillName=new_name, skill=skill)
                     result["skills"]["cloned"].append(new_name)
+                    created_skills.append(new_name)  # Track for later assignment
                     logger.info(f"✓ Cloned skill: {new_name}")
                     
                 except Exception as e:
@@ -354,7 +386,7 @@ def configure(payload: dict):
                     # Delete if exists (OVERWRITE)
                     safe_delete_item(config_client, "campaign", new_name, logger)
                     
-                    # Get source (DON'T MODIFY)
+                    # Get source (DON'T MODIFY - we'll deep copy it)
                     if campaign_type == "INBOUND":
                         source_campaign = config_client.service.getInboundCampaign(old_name)
                     elif campaign_type == "AUTODIAL":
@@ -362,21 +394,25 @@ def configure(payload: dict):
                     else:
                         source_campaign = config_client.service.getOutboundCampaign(old_name)
                     
+                    # Deep copy to avoid modifying source
+                    new_campaign = copy.deepcopy(source_campaign)
+                    
                     # Change name and profile reference
-                    source_campaign.name = new_name
-                    if hasattr(source_campaign, 'profileName') and source_campaign.profileName:
-                        if template_location in source_campaign.profileName:
-                            source_campaign.profileName = source_campaign.profileName.replace(template_location, location)
+                    new_campaign.name = new_name
+                    if hasattr(new_campaign, 'profileName') and new_campaign.profileName:
+                        if template_location in new_campaign.profileName:
+                            new_campaign.profileName = new_campaign.profileName.replace(template_location, location)
                     
                     # Create campaign
                     if campaign_type == "INBOUND":
-                        config_client.service.createInboundCampaign(source_campaign)
+                        config_client.service.createInboundCampaign(new_campaign)
                     elif campaign_type == "AUTODIAL":
-                        config_client.service.createAutodialCampaign(source_campaign)
+                        config_client.service.createAutodialCampaign(new_campaign)
                     else:
-                        config_client.service.createOutboundCampaign(source_campaign)
+                        config_client.service.createOutboundCampaign(new_campaign)
                     
                     result["campaigns"]["cloned"].append(new_name)
+                    created_campaigns.append((new_name, campaign_type))  # Track for later assignment
                     logger.info(f"✓ Cloned campaign: {new_name}")
                     
                 except Exception as e:
@@ -418,7 +454,11 @@ def configure(payload: dict):
                     # Copy contents if "Manual" in name
                     if "Manual" in old_name:
                         try:
-                            records = admin_client.service.getContactRecords(old_name)
+                            # FIXED: Create empty lookup criteria to get all records
+                            lookup_criteria = admin_client.type_factory('ns0').crmLookupCriteria()
+                            lookup_criteria.criteria = []  # Empty criteria = all records
+                            
+                            records = admin_client.service.getContactRecords(old_name, lookup_criteria)
                             
                             if records and len(records) > 0:
                                 fields_result = admin_client.service.getContactFields()
@@ -445,6 +485,68 @@ def configure(payload: dict):
         except Exception as e:
             logger.error(f"List section failed: {e}")
             result["lists"]["failed"].append(str(e))
+
+        # ---------------------------------------------------------------
+        # 6 – Assign Lists to Campaigns
+        # ---------------------------------------------------------------
+        logger.info("Starting list assignments to campaigns...")
+        
+        leads_list_name = f"{location}_Leads"
+        manual_list_name = f"{location}_Manual_Outbound"
+        manual_campaign_name = f"{location}_Manual_Outbound"
+        
+        for campaign_name, campaign_type in created_campaigns:
+            try:
+                # Skip INBOUND campaigns - they don't use lists
+                if campaign_type == "INBOUND":
+                    continue
+                
+                # Determine which list to assign
+                list_to_assign = None
+                
+                # Check if this is the Manual_Outbound campaign
+                if campaign_name == manual_campaign_name:
+                    list_to_assign = manual_list_name
+                # Skip campaigns with Manual, DNIS, or Inbound in name
+                elif any(keyword in campaign_name for keyword in ["Manual", "DNIS", "Inbound"]):
+                    continue
+                else:
+                    # Assign Leads list to all other campaigns
+                    list_to_assign = leads_list_name
+                
+                if list_to_assign:
+                    # Assign the list to the campaign
+                    config_client.service.addListToCampaign(campaign_name, list_to_assign)
+                    result["assignments"]["lists"].append(f"{list_to_assign} → {campaign_name}")
+                    logger.info(f"✓ Assigned list {list_to_assign} to campaign {campaign_name}")
+                    
+            except Exception as e:
+                msg = f"Failed to assign list to {campaign_name}: {str(e)}"
+                result["assignments"]["failed"].append(msg)
+                logger.warning(f"✗ {msg}")
+
+        # ---------------------------------------------------------------
+        # 7 – Assign Skills to Campaigns
+        # ---------------------------------------------------------------
+        logger.info("Starting skill assignments to campaigns...")
+        
+        for campaign_name, campaign_type in created_campaigns:
+            try:
+                # Assign all created skills to this campaign
+                for skill_name in created_skills:
+                    try:
+                        config_client.service.addSkillToCampaign(campaign_name, skill_name)
+                        result["assignments"]["skills"].append(f"{skill_name} → {campaign_name}")
+                        logger.info(f"✓ Assigned skill {skill_name} to campaign {campaign_name}")
+                    except Exception as se:
+                        msg = f"Failed to assign skill {skill_name} to {campaign_name}: {str(se)}"
+                        result["assignments"]["failed"].append(msg)
+                        logger.warning(f"✗ {msg}")
+                        
+            except Exception as e:
+                msg = f"Failed to process skills for {campaign_name}: {str(e)}"
+                result["assignments"]["failed"].append(msg)
+                logger.warning(f"✗ {msg}")
 
         logger.info(f"✓ Finished clone for {location}")
         return {
