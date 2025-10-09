@@ -124,6 +124,15 @@ def deep_copy_soap_object(soap_object):
         return copy.deepcopy(soap_object)
 
 
+def _filter_dict_keys(dct, allowed):
+    """Return a new dict with only allowed keys present and non-None."""
+    out = {}
+    for k in allowed:
+        if isinstance(dct, dict) and k in dct and dct[k] is not None:
+            out[k] = dct[k]
+    return out
+
+
 # ---------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------
@@ -259,32 +268,41 @@ def configure(payload: dict):
             
             logger.info(f"Found {len(template_profiles)} template campaign profiles.")
             
+            # Only allow schema-valid fields to be sent to createCampaignProfile
+            allowed_profile_fields = {
+                'name', 'description', 'dialingSchedule', 'initialCallPriority',
+                'numberOfAttempts', 'ANI', 'dialingTimeout', 'maxCharges'
+            }
+            
             for old_name in template_profiles:
                 new_name = old_name.replace(template_location, location)
                 try:
                     # Delete if exists (OVERWRITE MODE)
                     safe_delete_item(config_client, "campaign_profile", new_name, logger)
                     
-                    # Get full profile (THIS IS THE SOURCE - DON'T MODIFY IT)
+                    # Get full profile (source)
+                    # Using getCampaignProfileFilter returns a richer structure including crmCriteria/grouping
+                    # We'll filter out to the allowed fields only.
                     source_profile = config_client.service.getCampaignProfileFilter(old_name)
                     
                     # DEEP COPY to protect source
                     profile_copy = deep_copy_soap_object(source_profile)
                     
-                    # Create new profile object from factory
-                    profile = config_client.service.factory.create('campaignProfile')
+                    # Build a new campaignProfile with only allowed fields
+                    campaignProfileType = config_client.type_factory('ns0').campaignProfile
+                    profile = campaignProfileType()
                     
-                    # Copy all attributes from the copy (not the source!)
-                    for key, value in profile_copy.items():
-                        if key != 'name':  # Skip name, we'll set it separately
-                            try:
-                                setattr(profile, key, value)
-                            except:
-                                pass
+                    filtered = _filter_dict_keys(profile_copy, allowed_profile_fields)
+                    # Ensure name is the new name
+                    filtered['name'] = new_name
                     
-                    # Set new name
-                    profile.name = new_name
+                    for key, value in filtered.items():
+                        try:
+                            setattr(profile, key, value)
+                        except Exception:
+                            pass
                     
+                    # Create
                     config_client.service.createCampaignProfile(profile)
                     result["campaign_profiles"]["cloned"].append(new_name)
                     logger.info(f"Cloned campaign profile: {new_name}")
@@ -375,20 +393,29 @@ def configure(payload: dict):
                 new_name = old_name.replace(template_location, location)
                 
                 try:
-                    # Get full skill details
+                    # Get full skill details (source)
                     full_skill = admin_client.service.getSkill(old_name)
-                    
-                    # Change name
-                    full_skill.name = new_name
-                    
-                    # Remove ID fields if they exist (don't use hasattr/delattr)
-                    try:
-                        full_skill.id = None
-                    except:
-                        pass
-                    
-                    # Create skill
-                    admin_client.service.createSkill(full_skill)
+
+                    # Delete if exists (OVERWRITE MODE)
+                    safe_delete_item(admin_client, "skill", new_name, logger)
+
+                    # Build a minimal skill object expected by createSkill(skill, users)
+                    tf = admin_client.type_factory('ns0')
+                    skill_req = tf.skill()
+                    skill_req.name = new_name
+                    # Copy a few benign fields if present
+                    for attr in ('description', 'priority', 'type'):
+                        if hasattr(full_skill, attr):
+                            try:
+                                setattr(skill_req, attr, getattr(full_skill, attr))
+                            except Exception:
+                                pass
+
+                    # Users: empty list by default (can be reassigned later)
+                    users = []
+
+                    # Create skill with correct signature
+                    admin_client.service.createSkill(skill_req, users)
                     result["skills"]["cloned"].append(new_name)
                     logger.info(f"Cloned skill: {new_name}")
                     
@@ -505,10 +532,16 @@ def configure(payload: dict):
                                     if record_values:
                                         data = record_values.get("data") if isinstance(record_values, dict) else getattr(record_values, "data", [])
                                         records_to_import.append(data)
+
+                                # Build a minimal CrmLookupCriteria (Five9 requires 'criteria' non-null)
+                                tf_admin = admin_client.type_factory('ns0')
+                                crm_lookup = tf_admin.CrmLookupCriteria()
+                                # Use location-based filter if available; otherwise use a tautology-like filter
+                                crm_lookup.criteria = f"(ghlLocationId = {ghl_location_id})" if ghl_location_id else "1=1"
                                 
-                                # Import records to new list
+                                # Import records to new list (note: addToList(listName, fields, records, crmLookupCriteria))
                                 if records_to_import:
-                                    admin_client.service.addToList(new_name, field_names, records_to_import)
+                                    admin_client.service.addToList(new_name, field_names, records_to_import, crm_lookup)
                                     logger.info(f"Copied {len(records_to_import)} records to {new_name}")
                             
                         except Exception as e:
@@ -540,4 +573,4 @@ def configure(payload: dict):
 # ---------------------------------------------------------------------
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    uvicorn.run("main_fixed:app", host="0.0.0.0", port=8000, reload=True)
