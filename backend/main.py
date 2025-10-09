@@ -107,23 +107,41 @@ def list_methods():
     admin_client, config_client = get_five9_clients()
     
     try:
-        # Extract method names from Admin service
         admin_methods = []
-        if hasattr(admin_client.wsdl, 'services') and len(admin_client.wsdl.services) > 0:
-            service = admin_client.wsdl.services[0]
-            if hasattr(service, 'ports') and len(service.ports) > 0:
-                port = service.ports[0]
-                if hasattr(port, 'binding') and hasattr(port.binding, '_operations'):
-                    admin_methods = sorted([op.name for op in port.binding._operations.values()])
-        
-        # Extract method names from Configuration service
         config_methods = []
-        if hasattr(config_client.wsdl, 'services') and len(config_client.wsdl.services) > 0:
-            service = config_client.wsdl.services[0]
-            if hasattr(service, 'ports') and len(service.ports) > 0:
-                port = service.ports[0]
-                if hasattr(port, 'binding') and hasattr(port.binding, '_operations'):
-                    config_methods = sorted([op.name for op in port.binding._operations.values()])
+        
+        # Try multiple approaches to get methods
+        try:
+            # Approach 1: Through binding operations
+            for service in admin_client.wsdl.services:
+                for port in service.ports:
+                    for operation in port.binding._operations.values():
+                        admin_methods.append(operation.name)
+        except Exception as e1:
+            logger.warning(f"Approach 1 failed for admin: {e1}")
+            try:
+                # Approach 2: Through service operations
+                admin_methods = [op for op in dir(admin_client.service) if not op.startswith('_')]
+            except Exception as e2:
+                logger.warning(f"Approach 2 failed for admin: {e2}")
+        
+        try:
+            # Approach 1: Through binding operations
+            for service in config_client.wsdl.services:
+                for port in service.ports:
+                    for operation in port.binding._operations.values():
+                        config_methods.append(operation.name)
+        except Exception as e1:
+            logger.warning(f"Approach 1 failed for config: {e1}")
+            try:
+                # Approach 2: Through service operations
+                config_methods = [op for op in dir(config_client.service) if not op.startswith('_')]
+            except Exception as e2:
+                logger.warning(f"Approach 2 failed for config: {e2}")
+        
+        # Remove duplicates and sort
+        admin_methods = sorted(list(set(admin_methods)))
+        config_methods = sorted(list(set(config_methods)))
         
         logger.info(f"Found {len(admin_methods)} Admin methods and {len(config_methods)} Config methods")
         
@@ -140,8 +158,8 @@ def list_methods():
             }
         }
     except Exception as e:
-        logger.error(f"Failed to list methods: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to list methods: {e}")
+        logger.error(f"Failed to list methods: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail=f"Failed to list methods: {str(e)}")
 
 
 @app.post("/api/configure")
