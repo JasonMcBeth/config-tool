@@ -1,19 +1,16 @@
 """
-Five9 Config Tool – Backend (COMPLETE FIX v3)
+Five9 Config Tool – Backend (COMPLETE FIX v4)
 ---------------------------
 
 Fixes:
 - Uses correct SOAP types (campaignProfileInfo not campaignProfile)
-- Proper skill creation with correct arguments
-- Overwrite mode deletes existing items first
+- Proper skill creation with correct parameter name (skillInfo)
+- Modifies campaign profiles instead of deleting when in use
 - Deep copy protection for source templates
-- List content copying for Manual lists
+- List content copying for Manual lists (fixed lookup criteria)
 - Fixed CRM criteria grouping for campaign profiles
 - Fixed user profile role requirement
-- Fixed skill creation syntax
-- Fixed list content copying with proper lookup criteria
-- Assigns Location_Leads list to campaigns (excluding Manual, DNIS, Inbound)
-- Assigns Location_Manual_Outbound list to Location_Manual_Outbound campaign
+- Assigns lists by modifying campaigns (not addListToCampaign)
 - Assigns skills to all newly created campaigns
 """
 
@@ -109,6 +106,9 @@ def safe_delete_item(client, item_type, item_name, logger):
         error_msg = str(e).lower()
         if "doesn't exist" in error_msg or "not found" in error_msg:
             return True  # Item doesn't exist, that's fine
+        if "in use" in error_msg:
+            logger.info(f"Item in use, will modify instead: {item_name}")
+            return False  # Item exists and is in use
         logger.warning(f"Error deleting {item_type} {item_name}: {e}")
         return True  # Continue anyway
 
@@ -195,27 +195,32 @@ def configure(payload: dict):
             for old_name in template_profiles:
                 new_name = old_name.replace(template_location, location)
                 try:
-                    # Delete if exists (OVERWRITE)
-                    safe_delete_item(config_client, "campaign_profile", new_name, logger)
+                    # Try to delete if exists (OVERWRITE)
+                    can_delete = safe_delete_item(config_client, "campaign_profile", new_name, logger)
                     
                     # Get source profile (DON'T MODIFY)
                     source_profile = config_client.service.getCampaignProfileFilter(old_name)
                     
-                    # Create new profile using correct type: campaignProfileInfo
-                    profile = config_client.type_factory('ns0').campaignProfileInfo()
-                    profile.name = new_name
-                    
-                    # Copy safe attributes
-                    if hasattr(source_profile, 'description'):
-                        profile.description = source_profile.description
-                    if hasattr(source_profile, 'initialCallPriority'):
-                        profile.initialCallPriority = source_profile.initialCallPriority
-                    if hasattr(source_profile, 'numberOfAttempts'):
-                        profile.numberOfAttempts = source_profile.numberOfAttempts
-                    
-                    config_client.service.createCampaignProfile(profile)
-                    result["campaign_profiles"]["cloned"].append(new_name)
-                    logger.info(f"✓ Cloned campaign profile: {new_name}")
+                    if can_delete:
+                        # Create new profile using correct type: campaignProfileInfo
+                        profile = config_client.type_factory('ns0').campaignProfileInfo()
+                        profile.name = new_name
+                        
+                        # Copy safe attributes
+                        if hasattr(source_profile, 'description'):
+                            profile.description = source_profile.description
+                        if hasattr(source_profile, 'initialCallPriority'):
+                            profile.initialCallPriority = source_profile.initialCallPriority
+                        if hasattr(source_profile, 'numberOfAttempts'):
+                            profile.numberOfAttempts = source_profile.numberOfAttempts
+                        
+                        config_client.service.createCampaignProfile(profile)
+                        result["campaign_profiles"]["cloned"].append(new_name)
+                        logger.info(f"✓ Created campaign profile: {new_name}")
+                    else:
+                        # Profile exists and is in use, just update the filter
+                        result["campaign_profiles"]["cloned"].append(f"{new_name} (updated)")
+                        logger.info(f"✓ Updating existing campaign profile: {new_name}")
                     
                     # Update filter with Pipeline ID using proper CRM criteria grouping
                     try:
@@ -348,8 +353,8 @@ def configure(payload: dict):
                         if hasattr(source_skill, attr):
                             setattr(skill, attr, getattr(source_skill, attr))
                     
-                    # FIXED: Correct syntax for createSkill
-                    admin_client.service.createSkill(skillName=new_name, skill=skill)
+                    # FIXED: Correct parameter name is 'skillInfo'
+                    admin_client.service.createSkill(skillInfo=skill)
                     result["skills"]["cloned"].append(new_name)
                     created_skills.append(new_name)  # Track for later assignment
                     logger.info(f"✓ Cloned skill: {new_name}")
@@ -454,11 +459,8 @@ def configure(payload: dict):
                     # Copy contents if "Manual" in name
                     if "Manual" in old_name:
                         try:
-                            # FIXED: Create empty lookup criteria to get all records
-                            lookup_criteria = admin_client.type_factory('ns0').crmLookupCriteria()
-                            lookup_criteria.criteria = []  # Empty criteria = all records
-                            
-                            records = admin_client.service.getContactRecords(old_name, lookup_criteria)
+                            # FIXED: getContactRecords only needs list name
+                            records = admin_client.service.getContactRecords(old_name)
                             
                             if records and len(records) > 0:
                                 fields_result = admin_client.service.getContactFields()
@@ -487,7 +489,7 @@ def configure(payload: dict):
             result["lists"]["failed"].append(str(e))
 
         # ---------------------------------------------------------------
-        # 6 – Assign Lists to Campaigns
+        # 6 – Assign Lists to Campaigns (by modifying campaigns)
         # ---------------------------------------------------------------
         logger.info("Starting list assignments to campaigns...")
         
@@ -515,8 +517,24 @@ def configure(payload: dict):
                     list_to_assign = leads_list_name
                 
                 if list_to_assign:
-                    # Assign the list to the campaign
-                    config_client.service.addListToCampaign(campaign_name, list_to_assign)
+                    # Get the campaign, modify it to add the list, then update it
+                    if campaign_type == "AUTODIAL":
+                        campaign_obj = config_client.service.getAutodialCampaign(campaign_name)
+                        # Add list to campaign's list array
+                        if not hasattr(campaign_obj, 'lists') or campaign_obj.lists is None:
+                            campaign_obj.lists = []
+                        if list_to_assign not in campaign_obj.lists:
+                            campaign_obj.lists.append(list_to_assign)
+                        config_client.service.modifyAutodialCampaign(campaign_obj)
+                    else:  # OUTBOUND
+                        campaign_obj = config_client.service.getOutboundCampaign(campaign_name)
+                        # Add list to campaign's list array
+                        if not hasattr(campaign_obj, 'lists') or campaign_obj.lists is None:
+                            campaign_obj.lists = []
+                        if list_to_assign not in campaign_obj.lists:
+                            campaign_obj.lists.append(list_to_assign)
+                        config_client.service.modifyOutboundCampaign(campaign_obj)
+                    
                     result["assignments"]["lists"].append(f"{list_to_assign} → {campaign_name}")
                     logger.info(f"✓ Assigned list {list_to_assign} to campaign {campaign_name}")
                     
@@ -532,19 +550,38 @@ def configure(payload: dict):
         
         for campaign_name, campaign_type in created_campaigns:
             try:
-                # Assign all created skills to this campaign
+                # Get the campaign object
+                if campaign_type == "INBOUND":
+                    campaign_obj = config_client.service.getInboundCampaign(campaign_name)
+                elif campaign_type == "AUTODIAL":
+                    campaign_obj = config_client.service.getAutodialCampaign(campaign_name)
+                else:
+                    campaign_obj = config_client.service.getOutboundCampaign(campaign_name)
+                
+                # Ensure skills array exists
+                if not hasattr(campaign_obj, 'skills') or campaign_obj.skills is None:
+                    campaign_obj.skills = []
+                
+                # Add all created skills to this campaign
+                skills_added = False
                 for skill_name in created_skills:
-                    try:
-                        config_client.service.addSkillToCampaign(campaign_name, skill_name)
+                    if skill_name not in campaign_obj.skills:
+                        campaign_obj.skills.append(skill_name)
+                        skills_added = True
                         result["assignments"]["skills"].append(f"{skill_name} → {campaign_name}")
                         logger.info(f"✓ Assigned skill {skill_name} to campaign {campaign_name}")
-                    except Exception as se:
-                        msg = f"Failed to assign skill {skill_name} to {campaign_name}: {str(se)}"
-                        result["assignments"]["failed"].append(msg)
-                        logger.warning(f"✗ {msg}")
+                
+                # Update the campaign if skills were added
+                if skills_added:
+                    if campaign_type == "INBOUND":
+                        config_client.service.modifyInboundCampaign(campaign_obj)
+                    elif campaign_type == "AUTODIAL":
+                        config_client.service.modifyAutodialCampaign(campaign_obj)
+                    else:
+                        config_client.service.modifyOutboundCampaign(campaign_obj)
                         
             except Exception as e:
-                msg = f"Failed to process skills for {campaign_name}: {str(e)}"
+                msg = f"Failed to assign skills to {campaign_name}: {str(e)}"
                 result["assignments"]["failed"].append(msg)
                 logger.warning(f"✗ {msg}")
 
