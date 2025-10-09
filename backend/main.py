@@ -4,7 +4,7 @@ Five9 Config Tool – Backend
 
 FastAPI backend that connects to the Five9 AdminWebService (SOAP)
 to clone template campaigns, skills, and lists for a new location.
-Includes structured logging for Render visibility.
+Now includes structured logging and detailed error reporting.
 """
 
 import os
@@ -21,7 +21,7 @@ from zeep.helpers import serialize_object
 # ---------------------------------------------------------------------
 # Logging setup
 # ---------------------------------------------------------------------
-logger = logging.getLogger("uvicorn")  # Render captures uvicorn logs
+logger = logging.getLogger("uvicorn")
 
 # ---------------------------------------------------------------------
 # FastAPI setup
@@ -37,7 +37,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
 
 # ---------------------------------------------------------------------
 # Environment variables
@@ -81,14 +80,12 @@ def root():
 
 @app.get("/api/test-log")
 def test_log():
-    """Simple log test to verify Render is capturing logs."""
     logger.info("Test log message reached /api/test-log endpoint.")
     return {"status": "ok"}
 
 
 @app.get("/api/test-connection")
 def test_connection():
-    """Verifies Five9 SOAP connection and credentials."""
     client = get_five9_client()
     try:
         version = client.service.getVersion()
@@ -102,14 +99,8 @@ def test_connection():
 @app.post("/api/configure")
 def configure(payload: dict):
     """
-    Clone template campaigns (and optionally skills/lists) for a new location.
-    Example payload:
-    {
-        "location": "Chevy_Chase",
-        "timezone": "EST",
-        "ghlLocationId": "...",
-        "ghlPipelineId": "..."
-    }
+    Clone template campaigns, skills, and lists for a new location.
+    Returns detailed success/failure information for each type.
     """
 
     location = payload.get("location")
@@ -128,6 +119,14 @@ def configure(payload: dict):
 
     client = get_five9_client()
 
+    result_summary = {
+        "location": location,
+        "template_used": template_location,
+        "campaigns": {"created": [], "failed": []},
+        "skills": {"created": [], "failed": []},
+        "lists": {"created": [], "failed": []},
+    }
+
     try:
         # ---------------------------------------------------------------
         # 1. Clone Campaigns
@@ -137,20 +136,20 @@ def configure(payload: dict):
         template_campaigns = [c for c in campaigns if template_location in c["name"]]
         logger.info(f"Found {len(template_campaigns)} template campaigns to clone.")
 
-        created_campaigns = []
         for c in template_campaigns:
             data = serialize_object(c)
-            # Remove read-only fields
             for k in ["id", "lastUpdate", "tenantName"]:
                 data.pop(k, None)
             new_name = data["name"].replace(template_location, location)
             data["name"] = new_name
             try:
                 client.service.createCampaign(data)
-                created_campaigns.append(new_name)
+                result_summary["campaigns"]["created"].append(new_name)
                 logger.info(f"Created campaign: {new_name}")
             except Exception as e:
-                logger.warning(f"Could not create campaign {new_name}: {e}")
+                error_msg = f"Could not create campaign {new_name}: {e}"
+                result_summary["campaigns"]["failed"].append(error_msg)
+                logger.warning(error_msg)
 
         # ---------------------------------------------------------------
         # 2. Clone Skills
@@ -160,7 +159,6 @@ def configure(payload: dict):
         template_skills = [s for s in skills if template_location in s["name"]]
         logger.info(f"Found {len(template_skills)} template skills to clone.")
 
-        created_skills = []
         for s in template_skills:
             data = serialize_object(s)
             for k in ["id", "tenantName"]:
@@ -169,10 +167,12 @@ def configure(payload: dict):
             data["name"] = new_name
             try:
                 client.service.createSkill(data)
-                created_skills.append(new_name)
+                result_summary["skills"]["created"].append(new_name)
                 logger.info(f"Created skill: {new_name}")
             except Exception as e:
-                logger.warning(f"Could not create skill {new_name}: {e}")
+                error_msg = f"Could not create skill {new_name}: {e}"
+                result_summary["skills"]["failed"].append(error_msg)
+                logger.warning(error_msg)
 
         # ---------------------------------------------------------------
         # 3. Clone Lists
@@ -182,7 +182,6 @@ def configure(payload: dict):
         template_lists = [l for l in lists if template_location in l["name"]]
         logger.info(f"Found {len(template_lists)} template lists to clone.")
 
-        created_lists = []
         for l in template_lists:
             data = serialize_object(l)
             for k in ["id", "tenantName"]:
@@ -191,24 +190,18 @@ def configure(payload: dict):
             data["name"] = new_name
             try:
                 client.service.createList(data)
-                created_lists.append(new_name)
+                result_summary["lists"]["created"].append(new_name)
                 logger.info(f"Created list: {new_name}")
             except Exception as e:
-                logger.warning(f"Could not create list {new_name}: {e}")
+                error_msg = f"Could not create list {new_name}: {e}"
+                result_summary["lists"]["failed"].append(error_msg)
+                logger.warning(error_msg)
 
-        summary = {
-            "location": location,
-            "template_used": template_location,
-            "campaigns_cloned": len(created_campaigns),
-            "skills_cloned": len(created_skills),
-            "lists_cloned": len(created_lists),
-        }
-
-        logger.info(f"Finished clone for {location}: {summary}")
+        logger.info(f"Finished clone for {location}")
         return {
             "status": "success",
             "message": f"Cloned configuration for {location}",
-            "details": summary,
+            "details": result_summary,
         }
 
     except Exception as e:
