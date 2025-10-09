@@ -1,12 +1,9 @@
 """
-Five9 Config Tool – Backend (FULL CLONE VERSION)
+Five9 Config Tool – Backend (FULL CLONE WITH LIST CONTENTS)
 ---------------------------
 
-FastAPI backend for cloning campaigns, skills, and lists with full settings
-for a new location using Five9 SOAP Web Services.
-
-Uses getInboundCampaign/getOutboundCampaign/getSkill to retrieve full configs,
-then creates new entities with all settings copied.
+FastAPI backend for cloning campaigns, skills, lists, and campaign/user profiles
+with all settings and list contents.
 """
 
 import os
@@ -17,7 +14,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from requests.auth import HTTPBasicAuth
 from zeep import Client, Settings
 from zeep.transports import Transport
-from zeep.helpers import serialize_object
 
 
 # ---------------------------------------------------------------------
@@ -101,16 +97,13 @@ def test_connection():
 
 @app.get("/api/list-methods")
 def list_methods():
-    """
-    Lists all available SOAP methods in both Admin and Configuration services.
-    """
+    """Lists all available SOAP methods."""
     admin_client, config_client = get_five9_clients()
     
     try:
         admin_methods = []
         config_methods = []
         
-        # Try multiple approaches to get methods
         try:
             for service in admin_client.wsdl.services:
                 for port in service.ports:
@@ -138,8 +131,6 @@ def list_methods():
         admin_methods = sorted(list(set(admin_methods)))
         config_methods = sorted(list(set(config_methods)))
         
-        logger.info(f"Found {len(admin_methods)} Admin methods and {len(config_methods)} Config methods")
-        
         return {
             "admin_service": {
                 "wsdl": ADMIN_WSDL,
@@ -160,18 +151,20 @@ def list_methods():
 @app.post("/api/configure")
 def configure(payload: dict):
     """
-    Clone campaigns, skills, and lists for a new location WITH FULL SETTINGS.
-    
-    Example payload:
-    {
-        "location": "Chevy_Chase",
-        "timezone": "EST"
-    }
+    Full clone: campaigns, skills, lists, profiles, and list contents.
+    Updates user profiles with GHL Location ID and campaign profiles with Pipeline ID.
     """
 
     location = payload.get("location")
+    ghl_location_id = payload.get("ghlLocationId")
+    ghl_pipeline_id = payload.get("ghlPipelineId")
+    
     if not location:
         raise HTTPException(status_code=400, detail="Missing 'location' in request body.")
+    if not ghl_location_id:
+        raise HTTPException(status_code=400, detail="Missing 'ghlLocationId' in request body.")
+    if not ghl_pipeline_id:
+        raise HTTPException(status_code=400, detail="Missing 'ghlPipelineId' in request body.")
 
     tz = payload.get("timezone", "EST").upper()
     template_location = {
@@ -182,6 +175,7 @@ def configure(payload: dict):
     }.get(tz, "Detroit")
 
     logger.info(f"Starting full clone for {location} (template: {template_location})")
+    logger.info(f"GHL Location ID: {ghl_location_id}, Pipeline ID: {ghl_pipeline_id}")
 
     admin_client, config_client = get_five9_clients()
 
@@ -191,67 +185,114 @@ def configure(payload: dict):
         "campaigns": {"cloned": [], "failed": []},
         "skills": {"cloned": [], "failed": []},
         "lists": {"cloned": [], "failed": []},
+        "campaign_profiles": {"cloned": [], "failed": []},
+        "user_profiles": {"cloned": [], "failed": []},
     }
 
     try:
         # ---------------------------------------------------------------
-        # 1 – Clone Campaigns WITH FULL SETTINGS
+        # 1 – Clone Campaign Profiles (and update filters with Pipeline ID)
         # ---------------------------------------------------------------
         try:
-            campaigns = config_client.service.getCampaigns()
-            template_campaigns = []
+            profiles = config_client.service.getCampaignProfiles()
+            template_profiles = []
             
-            for c in campaigns:
-                campaign_name = c.get("name") if isinstance(c, dict) else getattr(c, "name", None)
-                if campaign_name and template_location in campaign_name:
-                    template_campaigns.append(c)
+            for p in profiles:
+                profile_name = p.get("name") if isinstance(p, dict) else getattr(p, "name", None)
+                if profile_name and template_location in profile_name:
+                    template_profiles.append(profile_name)
             
-            logger.info(f"Found {len(template_campaigns)} template campaigns.")
+            logger.info(f"Found {len(template_profiles)} template campaign profiles.")
             
-            for template_campaign in template_campaigns:
-                old_name = template_campaign.get("name") if isinstance(template_campaign, dict) else getattr(template_campaign, "name")
+            for old_name in template_profiles:
                 new_name = old_name.replace(template_location, location)
-                campaign_type = template_campaign.get("type") if isinstance(template_campaign, dict) else getattr(template_campaign, "type", "OUTBOUND")
-                
                 try:
-                    # Get full campaign details based on type
-                    full_campaign = None
-                    if campaign_type == "INBOUND":
-                        full_campaign = config_client.service.getInboundCampaign(old_name)
-                    elif campaign_type == "OUTBOUND":
-                        full_campaign = config_client.service.getOutboundCampaign(old_name)
-                    elif campaign_type == "AUTODIAL":
-                        full_campaign = config_client.service.getAutodialCampaign(old_name)
-                    else:
-                        full_campaign = config_client.service.getOutboundCampaign(old_name)
+                    # Get full profile
+                    profile = config_client.service.getCampaignProfileFilter(old_name)
+                    profile.name = new_name
                     
-                    # Change the name to new location
-                    full_campaign.name = new_name
+                    config_client.service.createCampaignProfile(profile)
+                    result["campaign_profiles"]["cloned"].append(new_name)
+                    logger.info(f"Cloned campaign profile: {new_name}")
                     
-                    # Create campaign with full settings
-                    if campaign_type == "INBOUND":
-                        config_client.service.createInboundCampaign(full_campaign)
-                    elif campaign_type == "OUTBOUND":
-                        config_client.service.createOutboundCampaign(full_campaign)
-                    elif campaign_type == "AUTODIAL":
-                        config_client.service.createAutodialCampaign(full_campaign)
-                    else:
-                        config_client.service.createOutboundCampaign(full_campaign)
-                    
-                    result["campaigns"]["cloned"].append(new_name)
-                    logger.info(f"Cloned campaign {new_name} with full settings")
+                    # Now update the filter to use the new Pipeline ID
+                    try:
+                        # Get existing filter
+                        existing_filter = config_client.service.getCampaignProfileFilter(new_name)
+                        
+                        # Update the filter criteria to use new ghlStageID
+                        # The filter format should be: (ghlStageID = [pipeline_id])
+                        filter_string = f"(ghlStageID = {ghl_pipeline_id})"
+                        existing_filter.crmCriteria = filter_string
+                        
+                        # Update the campaign profile with new filter
+                        config_client.service.modifyCampaignProfileCrmCriteria(new_name, filter_string)
+                        logger.info(f"Updated filter for {new_name}: {filter_string}")
+                    except Exception as filter_error:
+                        logger.warning(f"Could not update filter for {new_name}: {filter_error}")
                     
                 except Exception as e:
-                    msg = f"Failed to clone campaign {new_name}: {str(e)}"
-                    result["campaigns"]["failed"].append(msg)
+                    msg = f"Failed to clone campaign profile {new_name}: {str(e)}"
+                    result["campaign_profiles"]["failed"].append(msg)
                     logger.warning(msg)
-                    
         except Exception as e:
-            logger.error(f"Campaign section failed: {e}")
-            result["campaigns"]["failed"].append(str(e))
+            logger.error(f"Campaign profile section failed: {e}")
+            result["campaign_profiles"]["failed"].append(str(e))
 
         # ---------------------------------------------------------------
-        # 2 – Clone Skills WITH FULL SETTINGS
+        # 2 – Clone User Profiles (with GHL Location ID and Data Fields from ISRs template)
+        # ---------------------------------------------------------------
+        try:
+            # First, get the ISRs template profile to copy data fields from
+            isr_template_name = f"{template_location}_ISRs"
+            isr_template_profile = None
+            
+            try:
+                isr_template_profile = admin_client.service.getUserProfile(isr_template_name)
+                logger.info(f"Found ISRs template profile: {isr_template_name}")
+            except Exception as e:
+                logger.warning(f"Could not find ISRs template {isr_template_name}: {e}")
+            
+            user_profiles = admin_client.service.getUserProfiles()
+            template_user_profiles = []
+            
+            for up in user_profiles:
+                profile_name = up.get("name") if isinstance(up, dict) else getattr(up, "name", None)
+                if profile_name and template_location in profile_name:
+                    template_user_profiles.append(profile_name)
+            
+            logger.info(f"Found {len(template_user_profiles)} template user profiles.")
+            
+            for old_name in template_user_profiles:
+                new_name = old_name.replace(template_location, location)
+                try:
+                    # Get full user profile
+                    user_profile = admin_client.service.getUserProfile(old_name)
+                    user_profile.name = new_name
+                    
+                    # Set contact record lookup condition with GHL Location ID
+                    lookup_condition = f"(ghlLocationId = {ghl_location_id})"
+                    user_profile.crmLookupCondition = lookup_condition
+                    logger.info(f"Set lookup condition: {lookup_condition}")
+                    
+                    # Copy data fields from ISRs template if available
+                    if isr_template_profile and hasattr(isr_template_profile, 'crmDataFields'):
+                        user_profile.crmDataFields = isr_template_profile.crmDataFields
+                        logger.info(f"Copied data fields from {isr_template_name}")
+                    
+                    admin_client.service.createUserProfile(user_profile)
+                    result["user_profiles"]["cloned"].append(new_name)
+                    logger.info(f"Cloned user profile: {new_name}")
+                except Exception as e:
+                    msg = f"Failed to clone user profile {new_name}: {str(e)}"
+                    result["user_profiles"]["failed"].append(msg)
+                    logger.warning(msg)
+        except Exception as e:
+            logger.error(f"User profile section failed: {e}")
+            result["user_profiles"]["failed"].append(str(e))
+
+        # ---------------------------------------------------------------
+        # 3 – Clone Skills
         # ---------------------------------------------------------------
         try:
             skills = admin_client.service.getSkills()
@@ -271,17 +312,19 @@ def configure(payload: dict):
                     # Get full skill details
                     full_skill = admin_client.service.getSkill(old_name)
                     
-                    # Change name to new location
+                    # Change name
                     full_skill.name = new_name
                     
-                    # Remove any ID fields that shouldn't be copied
-                    if hasattr(full_skill, 'id'):
-                        delattr(full_skill, 'id')
+                    # Remove ID fields if they exist (don't use hasattr/delattr)
+                    try:
+                        full_skill.id = None
+                    except:
+                        pass
                     
-                    # Create skill with full settings
+                    # Create skill
                     admin_client.service.createSkill(full_skill)
                     result["skills"]["cloned"].append(new_name)
-                    logger.info(f"Cloned skill {new_name} with full settings")
+                    logger.info(f"Cloned skill: {new_name}")
                     
                 except Exception as e:
                     msg = f"Failed to clone skill {new_name}: {str(e)}"
@@ -293,7 +336,68 @@ def configure(payload: dict):
             result["skills"]["failed"].append(str(e))
 
         # ---------------------------------------------------------------
-        # 3 – Clone Lists (basic - lists don't have complex settings)
+        # 4 – Clone Campaigns
+        # ---------------------------------------------------------------
+        try:
+            campaigns = config_client.service.getCampaigns()
+            template_campaigns = []
+            
+            for c in campaigns:
+                campaign_name = c.get("name") if isinstance(c, dict) else getattr(c, "name", None)
+                if campaign_name and template_location in campaign_name:
+                    template_campaigns.append(c)
+            
+            logger.info(f"Found {len(template_campaigns)} template campaigns.")
+            
+            for template_campaign in template_campaigns:
+                old_name = template_campaign.get("name") if isinstance(template_campaign, dict) else getattr(template_campaign, "name")
+                new_name = old_name.replace(template_location, location)
+                campaign_type = template_campaign.get("type") if isinstance(template_campaign, dict) else getattr(template_campaign, "type", "OUTBOUND")
+                
+                try:
+                    # Get full campaign details
+                    full_campaign = None
+                    if campaign_type == "INBOUND":
+                        full_campaign = config_client.service.getInboundCampaign(old_name)
+                    elif campaign_type == "OUTBOUND":
+                        full_campaign = config_client.service.getOutboundCampaign(old_name)
+                    elif campaign_type == "AUTODIAL":
+                        full_campaign = config_client.service.getAutodialCampaign(old_name)
+                    else:
+                        full_campaign = config_client.service.getOutboundCampaign(old_name)
+                    
+                    # Change name and update profile references
+                    full_campaign.name = new_name
+                    
+                    # Update profile name if it exists
+                    if hasattr(full_campaign, 'profileName') and full_campaign.profileName:
+                        if template_location in full_campaign.profileName:
+                            full_campaign.profileName = full_campaign.profileName.replace(template_location, location)
+                    
+                    # Create campaign
+                    if campaign_type == "INBOUND":
+                        config_client.service.createInboundCampaign(full_campaign)
+                    elif campaign_type == "OUTBOUND":
+                        config_client.service.createOutboundCampaign(full_campaign)
+                    elif campaign_type == "AUTODIAL":
+                        config_client.service.createAutodialCampaign(full_campaign)
+                    else:
+                        config_client.service.createOutboundCampaign(full_campaign)
+                    
+                    result["campaigns"]["cloned"].append(new_name)
+                    logger.info(f"Cloned campaign: {new_name}")
+                    
+                except Exception as e:
+                    msg = f"Failed to clone campaign {new_name}: {str(e)}"
+                    result["campaigns"]["failed"].append(msg)
+                    logger.warning(msg)
+                    
+        except Exception as e:
+            logger.error(f"Campaign section failed: {e}")
+            result["campaigns"]["failed"].append(str(e))
+
+        # ---------------------------------------------------------------
+        # 5 – Clone Lists (with contents for Manual lists)
         # ---------------------------------------------------------------
         try:
             lists_info = config_client.service.getListsInfo()
@@ -302,18 +406,47 @@ def configure(payload: dict):
             for l in lists_info:
                 list_name = l.get("name") if isinstance(l, dict) else getattr(l, "name", None)
                 if list_name and template_location in list_name:
-                    template_lists.append(list_name)
+                    template_lists.append((list_name, l))
             
             logger.info(f"Found {len(template_lists)} template lists.")
             
-            for old_name in template_lists:
+            for old_name, list_info in template_lists:
                 new_name = old_name.replace(template_location, location)
                 
                 try:
-                    # Lists are simple - just create with name
+                    # Create list
                     config_client.service.createList(new_name)
                     result["lists"]["cloned"].append(new_name)
-                    logger.info(f"Created list {new_name}")
+                    logger.info(f"Created list: {new_name}")
+                    
+                    # Copy contents if "Manual" is in the name
+                    if "Manual" in old_name:
+                        try:
+                            logger.info(f"Copying contents from {old_name} to {new_name}")
+                            
+                            # Get records from source list
+                            records = admin_client.service.getContactRecords(old_name)
+                            
+                            if records and len(records) > 0:
+                                # Get contact fields to understand structure
+                                fields_result = admin_client.service.getContactFields()
+                                field_names = [f.get("name") if isinstance(f, dict) else getattr(f, "name") for f in fields_result]
+                                
+                                # Prepare records for import
+                                records_to_import = []
+                                for record in records:
+                                    record_values = record.get("values") if isinstance(record, dict) else getattr(record, "values", None)
+                                    if record_values:
+                                        data = record_values.get("data") if isinstance(record_values, dict) else getattr(record_values, "data", [])
+                                        records_to_import.append(data)
+                                
+                                # Import records to new list
+                                if records_to_import:
+                                    admin_client.service.addToList(new_name, field_names, records_to_import)
+                                    logger.info(f"Copied {len(records_to_import)} records to {new_name}")
+                            
+                        except Exception as e:
+                            logger.warning(f"Failed to copy contents for {new_name}: {str(e)}")
                     
                 except Exception as e:
                     msg = f"Failed to clone list {new_name}: {str(e)}"
@@ -327,7 +460,7 @@ def configure(payload: dict):
         logger.info(f"Finished full clone for {location}")
         return {
             "status": "success",
-            "message": f"Successfully cloned configuration for {location} with full settings!",
+            "message": f"Successfully cloned configuration for {location}!",
             "details": result
         }
 
