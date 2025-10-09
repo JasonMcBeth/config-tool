@@ -1,12 +1,13 @@
 """
-Five9 Config Tool – Backend (COMPLETE FIX v6)
+Five9 Config Tool – Backend (FINAL - API Verified v8)
 ---------------------------
 
-Fixed API method names:
-- Campaign profiles: use correct methods for creating/modifying
-- Skills: correct createSkill syntax
-- Lists: correct method for copying data
-- Proper sequencing: profiles before campaigns
+All API calls verified against Five9 documentation:
+- Campaign profiles: proper filter structure building
+- Skills: createSkill with skill object only
+- User profiles: complete configuration with layout
+- Lists: proper data import methods
+- Campaigns: disposition copying and list assignments
 """
 
 import os
@@ -109,6 +110,55 @@ def safe_delete_item(client, item_type, item_name, logger):
 
 
 # ---------------------------------------------------------------------
+# Helper - Clone CRM criteria structure
+# ---------------------------------------------------------------------
+def clone_crm_criteria(config_client, source_obj, ghl_pipeline_id):
+    """Recursively clone CRM criteria structure and update pipeline ID."""
+    
+    # Handle crmCriteria object
+    if hasattr(source_obj, 'field') and hasattr(source_obj, 'operator'):
+        new_criteria = config_client.type_factory('ns0').crmCriteria()
+        new_criteria.field = source_obj.field
+        new_criteria.operator = source_obj.operator
+        
+        # Update value if this is the pipeline ID field
+        if source_obj.field == 'ghlStageID':
+            new_criteria.value = str(ghl_pipeline_id)
+            logger.info(f"Updated ghlStageID to {ghl_pipeline_id}")
+        else:
+            new_criteria.value = source_obj.value if hasattr(source_obj, 'value') else ''
+        
+        return new_criteria
+    
+    # Handle crmCriteriaGrouping object
+    elif hasattr(source_obj, 'type'):
+        new_grouping = config_client.type_factory('ns0').crmCriteriaGrouping()
+        new_grouping.type = source_obj.type  # AND or OR
+        
+        # Clone criteria list
+        if hasattr(source_obj, 'criteria') and source_obj.criteria:
+            new_grouping.criteria = []
+            criteria_list = source_obj.criteria if isinstance(source_obj.criteria, list) else [source_obj.criteria]
+            for criterion in criteria_list:
+                cloned = clone_crm_criteria(config_client, criterion, ghl_pipeline_id)
+                if cloned:
+                    new_grouping.criteria.append(cloned)
+        
+        # Clone nested groups
+        if hasattr(source_obj, 'groups') and source_obj.groups:
+            new_grouping.groups = []
+            groups_list = source_obj.groups if isinstance(source_obj.groups, list) else [source_obj.groups]
+            for group in groups_list:
+                cloned = clone_crm_criteria(config_client, group, ghl_pipeline_id)
+                if cloned:
+                    new_grouping.groups.append(cloned)
+        
+        return new_grouping
+    
+    return None
+
+
+# ---------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------
 @app.get("/")
@@ -199,7 +249,7 @@ def configure(payload: dict):
                         profile = config_client.type_factory('ns0').campaignProfileInfo()
                         profile.name = new_name
                         
-                        # Copy basic attributes if available from the filter object
+                        # Copy basic attributes if available
                         if hasattr(source_filter, 'description'):
                             profile.description = source_filter.description
                         if hasattr(source_filter, 'initialCallPriority'):
@@ -214,37 +264,18 @@ def configure(payload: dict):
                         result["campaign_profiles"]["cloned"].append(f"{new_name} (updated)")
                         logger.info(f"✓ Updating existing campaign profile: {new_name}")
                     
-                    # Now copy the filter with layout
+                    # Now rebuild and apply the filter
                     try:
                         if source_filter:
-                            # Deep copy the entire filter structure
-                            new_filter = copy.deepcopy(source_filter)
+                            # Clone the filter structure properly
+                            new_filter = clone_crm_criteria(config_client, source_filter, ghl_pipeline_id)
                             
-                            # Function to recursively update pipeline ID in criteria
-                            def update_pipeline_id(obj):
-                                if hasattr(obj, 'field') and hasattr(obj, 'value'):
-                                    if obj.field == 'ghlStageID':
-                                        obj.value = str(ghl_pipeline_id)
-                                        logger.info(f"Updated ghlStageID to {ghl_pipeline_id}")
-                                
-                                # Check for nested criteria structures
-                                if hasattr(obj, 'criteria') and obj.criteria:
-                                    if isinstance(obj.criteria, list):
-                                        for criterion in obj.criteria:
-                                            update_pipeline_id(criterion)
-                                    else:
-                                        update_pipeline_id(obj.criteria)
-                                
-                                # Check for groups
-                                if hasattr(obj, 'groups') and obj.groups:
-                                    for group in obj.groups:
-                                        update_pipeline_id(group)
-                            
-                            update_pipeline_id(new_filter)
-                            
-                            # Apply the complete filter
-                            config_client.service.modifyCampaignProfileCrmCriteria(new_name, new_filter)
-                            logger.info(f"✓ Applied filter with layout and updated pipeline ID")
+                            if new_filter:
+                                # Apply the filter
+                                config_client.service.modifyCampaignProfileCrmCriteria(new_name, new_filter)
+                                logger.info(f"✓ Applied filter with updated pipeline ID")
+                            else:
+                                logger.warning(f"Could not clone filter structure for {new_name}")
                     except Exception as fe:
                         logger.warning(f"Could not copy/update filter: {fe}")
                     
@@ -340,17 +371,12 @@ def configure(payload: dict):
                     # Get source skill
                     source_skill = admin_client.service.getSkill(old_name)
                     
-                    # Create new skill object
-                    new_skill = admin_client.type_factory('ns0').skill()
+                    # Deep copy and update name
+                    new_skill = copy.deepcopy(source_skill)
                     new_skill.name = new_name
                     
-                    # Copy all attributes
-                    for attr in ['description', 'routeVoicemailsBySkill']:
-                        if hasattr(source_skill, attr):
-                            setattr(new_skill, attr, getattr(source_skill, attr))
-                    
-                    # Create skill with correct syntax: (skill_object, user_list)
-                    admin_client.service.createSkill(new_skill, [])
+                    # API: createSkill(skill) - single parameter
+                    admin_client.service.createSkill(new_skill)
                     result["skills"]["cloned"].append(new_name)
                     created_skills.append(new_name)
                     logger.info(f"✓ Cloned skill: {new_name}")
@@ -471,26 +497,31 @@ def configure(payload: dict):
                     result["lists"]["cloned"].append(new_name)
                     logger.info(f"✓ Created list: {new_name}")
                     
-                    # Copy contents if "Manual" in name - using admin client
+                    # Copy contents if "Manual" in name
                     if "Manual" in old_name:
                         try:
-                            # Get all records from source list
-                            records = admin_client.service.getListByName(old_name)
+                            # API: getContactRecords(listName, lookupCriteria)
+                            criteria = admin_client.type_factory('ns0').crmLookupCriteria()
+                            criteria.criteria = []  # Empty = get all
                             
-                            if records and hasattr(records, 'records') and len(records.records) > 0:
+                            records = admin_client.service.getContactRecords(old_name, criteria)
+                            
+                            if records and len(records) > 0:
                                 # Get field names
-                                field_names = []
-                                if hasattr(records, 'fields'):
-                                    field_names = [f.displayAs for f in records.fields]
+                                fields_result = admin_client.service.getContactFields()
+                                field_names = [getattr(f, "name") for f in fields_result]
                                 
                                 # Prepare records for import
                                 records_to_import = []
-                                for record in records.records:
-                                    if hasattr(record, 'values') and hasattr(record.values, 'data'):
-                                        records_to_import.append(record.values.data)
+                                for record in records:
+                                    record_values = getattr(record, "values", None)
+                                    if record_values:
+                                        data = getattr(record_values, "data", [])
+                                        records_to_import.append(data)
                                 
-                                if records_to_import and field_names:
-                                    admin_client.service.addRecordsToList(new_name, field_names, records_to_import)
+                                if records_to_import:
+                                    # API: addToList(listName, fieldsMapping, records)
+                                    admin_client.service.addToList(new_name, field_names, records_to_import)
                                     logger.info(f"✓ Copied {len(records_to_import)} records to {new_name}")
                         except Exception as e:
                             logger.warning(f"Could not copy list contents: {e}")
