@@ -1,17 +1,14 @@
 """
-Five9 Config Tool – Backend (FINAL - Namespace Fixed v10)
+Five9 Config Tool – WSDL DISCOVERY VERSION
 ---------------------------
 
-Critical fixes:
-- Use ConfigurationWebService namespace for campaign profile filters
-- Use AdminWebService namespace for skills
-- Correct createSkill API call without skill object parameter
+This version logs all available WSDL methods and their signatures
+so we can see exactly what the API provides.
 """
 
 import os
 import requests
 import logging
-import copy
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from requests.auth import HTTPBasicAuth
@@ -20,14 +17,9 @@ from zeep.transports import Transport
 from zeep.helpers import serialize_object
 
 
-# ---------------------------------------------------------------------
-# Logging
-# ---------------------------------------------------------------------
 logger = logging.getLogger("uvicorn")
+logger.setLevel(logging.INFO)
 
-# ---------------------------------------------------------------------
-# FastAPI setup
-# ---------------------------------------------------------------------
 app = FastAPI(title="Five9 Config Tool Backend")
 
 ALLOWED_ORIGIN = os.getenv("ALLOWED_ORIGIN", "*")
@@ -39,24 +31,44 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# ---------------------------------------------------------------------
-# Environment variables
-# ---------------------------------------------------------------------
 FIVE9_USERNAME = os.getenv("FIVE9_USERNAME")
 FIVE9_PASSWORD = os.getenv("FIVE9_PASSWORD")
 
 ADMIN_WSDL  = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
 CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 
-# ---------------------------------------------------------------------
-# Helper – build both SOAP clients
-# ---------------------------------------------------------------------
+
+def log_wsdl_methods(client, service_name):
+    """Log all available methods and their signatures from WSDL"""
+    logger.info(f"\n{'='*80}")
+    logger.info(f"WSDL METHODS FOR {service_name}")
+    logger.info(f"{'='*80}")
+    
+    for service in client.wsdl.services.values():
+        logger.info(f"\nService: {service.name}")
+        for port in service.ports.values():
+            operations = sorted(port.binding._operations.values(), key=lambda x: x.name)
+            
+            for operation in operations:
+                # Get operation details
+                op_name = operation.name
+                
+                # Try to get input signature
+                try:
+                    if operation.input:
+                        input_sig = operation.input.signature()
+                        logger.info(f"\n  {op_name}{input_sig}")
+                    else:
+                        logger.info(f"\n  {op_name}()")
+                except:
+                    logger.info(f"\n  {op_name}(...)")
+    
+    logger.info(f"\n{'='*80}\n")
+
+
 def get_five9_clients():
     if not FIVE9_USERNAME or not FIVE9_PASSWORD:
-        raise HTTPException(
-            status_code=500,
-            detail="Missing FIVE9_USERNAME or FIVE9_PASSWORD environment variables.",
-        )
+        raise HTTPException(status_code=500, detail="Missing credentials")
 
     try:
         session = requests.Session()
@@ -67,52 +79,46 @@ def get_five9_clients():
         admin_client  = Client(wsdl=ADMIN_WSDL,  settings=settings, transport=transport)
         config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
 
-        logger.info("Connected to Five9 Admin and Configuration services successfully.")
+        # Log all available methods
+        log_wsdl_methods(admin_client, "AdminWebService")
+        log_wsdl_methods(config_client, "ConfigurationWebService")
+
+        logger.info("Connected to Five9 successfully")
         return admin_client, config_client
     except Exception as e:
-        logger.error(f"SOAP connection failed: {e}")
-        raise HTTPException(status_code=500, detail=f"SOAP connection failed: {e}")
+        logger.error(f"Connection failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
-# ---------------------------------------------------------------------
-# Helper – Safely delete existing items (OVERWRITE MODE)
-# ---------------------------------------------------------------------
-def safe_delete_item(client, item_type, item_name, logger):
-    """Delete an existing Five9 item if it exists."""
+def safe_delete(client, item_type, name):
+    """Try to delete, return True if we can create new"""
     try:
         if item_type == "campaign":
-            client.service.deleteCampaign(item_name)
-            logger.info(f"✓ Deleted existing campaign: {item_name}")
+            client.service.deleteCampaign(name)
         elif item_type == "skill":
-            client.service.deleteSkill(item_name)
-            logger.info(f"✓ Deleted existing skill: {item_name}")
+            client.service.deleteSkill(name)
         elif item_type == "list":
-            client.service.deleteList(item_name)
-            logger.info(f"✓ Deleted existing list: {item_name}")
-        elif item_type == "campaign_profile":
-            client.service.deleteCampaignProfile(item_name)
-            logger.info(f"✓ Deleted existing campaign profile: {item_name}")
+            client.service.deleteList(name)
+        elif item_type == "profile":
+            client.service.deleteCampaignProfile(name)
         elif item_type == "user_profile":
-            client.service.deleteUserProfile(item_name)
-            logger.info(f"✓ Deleted existing user profile: {item_name}")
+            client.service.deleteUserProfile(name)
+        logger.info(f"✓ Deleted {name}")
         return True
     except Exception as e:
         error_msg = str(e).lower()
-        if "doesn't exist" in error_msg or "not found" in error_msg:
-            return True  # Item doesn't exist, that's fine
+        if "doesn't exist" in error_msg:
+            return True
         if "in use" in error_msg:
-            logger.info(f"Item in use, will modify instead: {item_name}")
-            return False  # Item exists and is in use
-        logger.warning(f"Error deleting {item_type} {item_name}: {e}")
-        return True  # Continue anyway
+            logger.info(f"Item in use: {name}")
+            return False
+        logger.warning(f"Delete error for {name}: {e}")
+        return True
 
 
-# ---------------------------------------------------------------------
-# Routes
-# ---------------------------------------------------------------------
 @app.get("/")
 def root():
-    return {"status": "Five9 Config Tool backend is live"}
+    return {"status": "Five9 Config Tool live"}
 
 
 @app.get("/api/test-connection")
@@ -120,438 +126,329 @@ def test_connection():
     admin_client, config_client = get_five9_clients()
     try:
         version = admin_client.service.getVersion()
-        logger.info(f"Connected to Five9 SOAP version {version}")
-        return {"Five9Version": version}
+        return {
+            "Five9Version": version,
+            "note": "Check server logs for complete WSDL method listings"
+        }
     except Exception as e:
-        logger.error(f"Five9 connection test failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/api/wsdl-info")
+def wsdl_info():
+    """Endpoint to trigger WSDL discovery and view in logs"""
+    admin_client, config_client = get_five9_clients()
+    
+    # Count methods
+    admin_methods = []
+    config_methods = []
+    
+    for service in admin_client.wsdl.services.values():
+        for port in service.ports.values():
+            admin_methods = [op.name for op in port.binding._operations.values()]
+    
+    for service in config_client.wsdl.services.values():
+        for port in service.ports.values():
+            config_methods = [op.name for op in port.binding._operations.values()]
+    
+    return {
+        "message": "WSDL methods logged to server console",
+        "admin_method_count": len(admin_methods),
+        "config_method_count": len(config_methods),
+        "sample_admin_methods": sorted(admin_methods)[:20],
+        "sample_config_methods": sorted(config_methods)[:20],
+        "note": "Check Render logs for complete method signatures"
+    }
 
 
 @app.post("/api/configure")
 def configure(payload: dict):
-    """Full clone with OVERWRITE and source protection."""
-
     location = payload.get("location")
     ghl_location_id = payload.get("ghlLocationId")
     ghl_pipeline_id = payload.get("ghlPipelineId")
     
-    if not location:
-        raise HTTPException(status_code=400, detail="Missing 'location' in request body.")
-    if not ghl_location_id:
-        raise HTTPException(status_code=400, detail="Missing 'ghlLocationId' in request body.")
-    if not ghl_pipeline_id:
-        raise HTTPException(status_code=400, detail="Missing 'ghlPipelineId' in request body.")
+    if not all([location, ghl_location_id, ghl_pipeline_id]):
+        raise HTTPException(status_code=400, detail="Missing required fields")
 
     tz = payload.get("timezone", "EST").upper()
-    template_location = {
-        "PST": "Fullerton",
-        "MST": "SLC",
-        "CST": "Austin",
-        "EST": "Detroit",
-    }.get(tz, "Detroit")
+    template_location = {"PST": "Fullerton", "MST": "SLC", "CST": "Austin", "EST": "Detroit"}.get(tz, "Detroit")
 
-    logger.info(f"Starting OVERWRITE clone for {location} (template: {template_location})")
-    logger.info(f"GHL Location ID: {ghl_location_id}, Pipeline ID: {ghl_pipeline_id}")
-
+    logger.info(f"\n{'='*80}")
+    logger.info(f"STARTING CLONE: {template_location} → {location}")
+    logger.info(f"GHL Location ID: {ghl_location_id}")
+    logger.info(f"Pipeline ID: {ghl_pipeline_id}")
+    logger.info(f"{'='*80}\n")
+    
     admin_client, config_client = get_five9_clients()
 
     result = {
         "location": location,
-        "template_used": template_location,
-        "campaign_profiles": {"cloned": [], "failed": []},
-        "user_profiles": {"cloned": [], "failed": []},
-        "skills": {"cloned": [], "failed": []},
-        "campaigns": {"cloned": [], "failed": []},
-        "lists": {"cloned": [], "failed": []},
-        "assignments": {"lists": [], "skills": [], "dispositions": [], "failed": []},
+        "template": template_location,
+        "profiles": {"created": [], "failed": []},
+        "user_profiles": {"created": [], "failed": []},
+        "skills": {"created": [], "failed": []},
+        "campaigns": {"created": [], "failed": []},
+        "lists": {"created": [], "failed": []},
+        "notes": []
     }
 
-    # Track created items for later assignment
-    created_campaigns = []
-    created_skills = []
-
     try:
-        # ---------------------------------------------------------------
-        # 1 – Clone Campaign Profiles (ONLY FROM TEMPLATE)
-        # ---------------------------------------------------------------
-        try:
-            profiles = config_client.service.getCampaignProfiles()
-            template_profiles = []
-            
-            for p in profiles:
-                profile_name = getattr(p, "name", None)
-                if profile_name and template_location in profile_name and location not in profile_name:
-                    template_profiles.append(profile_name)
-            
-            logger.info(f"Found {len(template_profiles)} template campaign profiles from {template_location}.")
-            
-            for old_name in template_profiles:
+        # === CAMPAIGN PROFILES ===
+        logger.info("Processing Campaign Profiles...")
+        profiles = config_client.service.getCampaignProfiles()
+        
+        for p in profiles:
+            if hasattr(p, 'name') and template_location in p.name and location not in p.name:
+                old_name = p.name
                 new_name = old_name.replace(template_location, location)
+                
+                logger.info(f"\nAttempting to clone profile: {old_name} → {new_name}")
+                
                 try:
-                    can_delete = safe_delete_item(config_client, "campaign_profile", new_name, logger)
+                    can_create = safe_delete(config_client, "profile", new_name)
                     
-                    # Get source filter - this returns a campaignProfileFilter object
-                    source_filter = config_client.service.getCampaignProfileFilter(old_name)
+                    if not can_create:
+                        logger.info(f"Skipping {new_name} - already exists and in use")
+                        result["profiles"]["created"].append(f"{new_name} (existing)")
+                        continue
                     
-                    if can_delete:
-                        # Create basic profile first
-                        profile = config_client.type_factory('ns0').campaignProfileInfo()
-                        profile.name = new_name
-                        
-                        # Copy basic attributes if available
-                        if hasattr(source_filter, 'description'):
-                            profile.description = source_filter.description
-                        if hasattr(source_filter, 'initialCallPriority'):
-                            profile.initialCallPriority = source_filter.initialCallPriority
-                        if hasattr(source_filter, 'numberOfAttempts'):
-                            profile.numberOfAttempts = source_filter.numberOfAttempts
-                        
-                        config_client.service.createCampaignProfile(profile)
-                        result["campaign_profiles"]["cloned"].append(new_name)
-                        logger.info(f"✓ Created campaign profile: {new_name}")
-                    else:
-                        result["campaign_profiles"]["cloned"].append(f"{new_name} (updated)")
-                        logger.info(f"✓ Updating existing campaign profile: {new_name}")
+                    # Serialize source to see all properties
+                    source_dict = serialize_object(p)
+                    logger.info(f"Source profile properties: {list(source_dict.keys())}")
                     
-                    # Apply the filter - copy from source and update pipeline ID
-                    try:
-                        if source_filter and hasattr(source_filter, 'crmCriteria'):
-                            # Deep copy the source filter
-                            new_filter = copy.deepcopy(source_filter)
-                            
-                            # Update pipeline ID in the filter criteria
-                            if hasattr(new_filter, 'crmCriteria') and new_filter.crmCriteria:
-                                # The crmCriteria is a crmCriteriaGrouping object
-                                def update_criteria_recursive(criteria_obj):
-                                    """Recursively find and update ghlStageID"""
-                                    if hasattr(criteria_obj, 'criteria'):
-                                        for crit in (criteria_obj.criteria or []):
-                                            if hasattr(crit, 'field') and crit.field == 'ghlStageID':
-                                                crit.value = str(ghl_pipeline_id)
-                                                logger.info(f"Updated ghlStageID to {ghl_pipeline_id}")
-                                            # Recurse if this is a grouping
-                                            if hasattr(crit, 'criteria'):
-                                                update_criteria_recursive(crit)
-                                    if hasattr(criteria_obj, 'groups'):
-                                        for group in (criteria_obj.groups or []):
-                                            update_criteria_recursive(group)
-                                
-                                update_criteria_recursive(new_filter.crmCriteria)
-                            
-                            # Apply the modified filter
-                            config_client.service.modifyCampaignProfileCrmCriteria(new_name, new_filter.crmCriteria)
-                            logger.info(f"✓ Applied filter with updated pipeline ID")
-                        else:
-                            logger.warning(f"No filter found for {old_name}, skipping filter copy")
-                    except Exception as fe:
-                        logger.warning(f"Could not apply filter: {fe}")
-                    
-                except Exception as e:
-                    msg = f"{new_name}: {str(e)}"
-                    result["campaign_profiles"]["failed"].append(msg)
-                    logger.warning(f"✗ Failed: {msg}")
-        except Exception as e:
-            logger.error(f"Campaign profile section failed: {e}")
-            result["campaign_profiles"]["failed"].append(str(e))
-
-        # ---------------------------------------------------------------
-        # 2 – Clone User Profiles (ONLY FROM TEMPLATE)
-        # ---------------------------------------------------------------
-        try:
-            # Use the template location's ISRs profile
-            isr_template_name = f"{template_location}_ISRs"
-            isr_template_profile = None
-            
-            try:
-                isr_template_profile = admin_client.service.getUserProfile(isr_template_name)
-                logger.info(f"Found ISRs template: {isr_template_name}")
-            except:
-                logger.warning(f"ISRs template not found: {isr_template_name}")
-            
-            user_profiles = admin_client.service.getUserProfiles()
-            template_user_profiles = []
-            
-            for up in user_profiles:
-                profile_name = getattr(up, "name", None)
-                if profile_name and template_location in profile_name and location not in profile_name:
-                    template_user_profiles.append(profile_name)
-            
-            logger.info(f"Found {len(template_user_profiles)} template user profiles from {template_location}.")
-            
-            for old_name in template_user_profiles:
-                new_name = old_name.replace(template_location, location)
-                try:
-                    safe_delete_item(admin_client, "user_profile", new_name, logger)
-                    
-                    # Get source profile (use ISRs template for this location)
-                    source_profile = admin_client.service.getUserProfile(isr_template_name if isr_template_profile else old_name)
-                    
-                    # Deep copy the entire profile to preserve layout
-                    new_profile = copy.deepcopy(source_profile)
+                    # Create new profile
+                    new_profile = config_client.type_factory('ns0').campaignProfileInfo()
                     new_profile.name = new_name
                     
-                    # CRITICAL: Enable "Users Can Perform Lookup"
-                    new_profile.agentsCanPerformCrmLookup = True
+                    # Copy safe properties
+                    for key in ['description', 'initialCallPriority', 'numberOfAttempts']:
+                        if key in source_dict and source_dict[key]:
+                            setattr(new_profile, key, source_dict[key])
                     
-                    # Set the CRM source variable with GHL Location ID
-                    if not hasattr(new_profile, 'crmSourceVariables') or new_profile.crmSourceVariables is None:
-                        new_profile.crmSourceVariables = []
-                    
-                    # Clear and set the ghlLocationId source variable
-                    new_profile.crmSourceVariables = [f"ghlLocationId={ghl_location_id}"]
-                    
-                    # Update lookup condition
-                    new_profile.crmLookupCondition = f"(ghlLocationId = {ghl_location_id})"
-                    
-                    admin_client.service.createUserProfile(new_profile)
-                    result["user_profiles"]["cloned"].append(new_name)
-                    logger.info(f"✓ Cloned user profile: {new_name} with lookup enabled")
+                    config_client.service.createCampaignProfile(new_profile)
+                    result["profiles"]["created"].append(new_name)
+                    logger.info(f"✓ Created profile: {new_name}")
                     
                 except Exception as e:
-                    msg = f"{new_name}: {str(e)}"
-                    result["user_profiles"]["failed"].append(msg)
-                    logger.warning(f"✗ Failed: {msg}")
-        except Exception as e:
-            logger.error(f"User profile section failed: {e}")
-            result["user_profiles"]["failed"].append(str(e))
+                    error_msg = str(e)
+                    logger.error(f"✗ Failed to create profile {new_name}: {error_msg}")
+                    result["profiles"]["failed"].append(f"{new_name}: {error_msg}")
 
-        # ---------------------------------------------------------------
-        # 3 – Clone Skills (ONLY FROM TEMPLATE)
-        # ---------------------------------------------------------------
-        try:
-            skills = admin_client.service.getSkills()
-            template_skills = []
-            
-            for s in skills:
-                skill_name = getattr(s, "name", None)
-                if skill_name and template_location in skill_name and location not in skill_name:
-                    template_skills.append(skill_name)
-            
-            logger.info(f"Found {len(template_skills)} template skills from {template_location}.")
-            
-            for old_name in template_skills:
+        # === USER PROFILES ===
+        logger.info("\nProcessing User Profiles...")
+        user_profiles = admin_client.service.getUserProfiles()
+        template_isr = f"{template_location}_ISRs"
+        
+        for up in user_profiles:
+            if hasattr(up, 'name') and template_location in up.name and location not in up.name:
+                old_name = up.name
                 new_name = old_name.replace(template_location, location)
                 
+                logger.info(f"\nAttempting to clone user profile: {old_name} → {new_name}")
+                
                 try:
-                    safe_delete_item(admin_client, "skill", new_name, logger)
+                    safe_delete(admin_client, "user_profile", new_name)
                     
-                    # Get source skill to copy attributes
-                    source_skill = admin_client.service.getSkill(old_name)
+                    # Get complete ISRs template
+                    source = admin_client.service.getUserProfile(template_isr)
+                    source_dict = serialize_object(source)
+                    logger.info(f"Source user profile properties: {list(source_dict.keys())}")
                     
-                    # API expects: createSkill(skillName, description, routeVoicemails)
-                    description = source_skill.description if hasattr(source_skill, 'description') else ""
-                    route_voicemail = source_skill.routeVoicemailsBySkill if hasattr(source_skill, 'routeVoicemailsBySkill') else False
+                    # Create new profile with all properties
+                    new_up = admin_client.type_factory('ns0').userProfile()
                     
-                    admin_client.service.createSkill(new_name, description, route_voicemail)
-                    result["skills"]["cloned"].append(new_name)
-                    created_skills.append(new_name)
-                    logger.info(f"✓ Cloned skill: {new_name}")
+                    # Copy all properties except name
+                    for key, value in source_dict.items():
+                        if key != 'name' and hasattr(new_up, key) and value is not None:
+                            try:
+                                setattr(new_up, key, value)
+                            except:
+                                pass
+                    
+                    # Set new values
+                    new_up.name = new_name
+                    new_up.agentsCanPerformCrmLookup = True
+                    new_up.crmLookupCondition = f"(ghlLocationId = {ghl_location_id})"
+                    new_up.crmSourceVariables = [f"ghlLocationId={ghl_location_id}"]
+                    
+                    admin_client.service.createUserProfile(new_up)
+                    result["user_profiles"]["created"].append(new_name)
+                    logger.info(f"✓ Created user profile: {new_name}")
                     
                 except Exception as e:
-                    msg = f"{new_name}: {str(e)}"
-                    result["skills"]["failed"].append(msg)
-                    logger.warning(f"✗ Failed: {msg}")
-                    
-        except Exception as e:
-            logger.error(f"Skill section failed: {e}")
-            result["skills"]["failed"].append(str(e))
+                    error_msg = str(e)
+                    logger.error(f"✗ Failed to create user profile {new_name}: {error_msg}")
+                    result["user_profiles"]["failed"].append(f"{new_name}: {error_msg}")
 
-        # ---------------------------------------------------------------
-        # 4 – Clone Campaigns (ONLY FROM TEMPLATE)
-        # ---------------------------------------------------------------
-        try:
-            campaigns = config_client.service.getCampaigns()
-            template_campaigns = []
-            
-            for c in campaigns:
-                campaign_name = getattr(c, "name", None)
-                campaign_type = getattr(c, "type", "OUTBOUND")
-                if campaign_name and template_location in campaign_name and location not in campaign_name:
-                    template_campaigns.append((campaign_name, campaign_type))
-            
-            logger.info(f"Found {len(template_campaigns)} template campaigns from {template_location}.")
-            
-            for old_name, campaign_type in template_campaigns:
+        # === SKILLS ===
+        logger.info("\nProcessing Skills...")
+        skills = admin_client.service.getSkills()
+        
+        for s in skills:
+            if hasattr(s, 'name') and template_location in s.name and location not in s.name:
+                old_name = s.name
                 new_name = old_name.replace(template_location, location)
                 
+                logger.info(f"\nAttempting to clone skill: {old_name} → {new_name}")
+                
                 try:
-                    safe_delete_item(config_client, "campaign", new_name, logger)
+                    safe_delete(admin_client, "skill", new_name)
                     
-                    # Get source campaign
+                    # Get complete skill
+                    source = admin_client.service.getSkill(old_name)
+                    source_dict = serialize_object(source)
+                    logger.info(f"Source skill properties: {list(source_dict.keys())}")
+                    
+                    # Try different createSkill signatures based on WSDL
+                    try:
+                        # Attempt 1: Just name
+                        logger.info(f"Trying createSkill(name='{new_name}')")
+                        admin_client.service.createSkill(new_name)
+                        logger.info(f"✓ Success with createSkill(name)")
+                    except Exception as e1:
+                        logger.info(f"Attempt 1 failed: {e1}")
+                        try:
+                            # Attempt 2: Skill object
+                            logger.info(f"Trying createSkill(skill_object)")
+                            new_skill = admin_client.type_factory('ns0').skill()
+                            new_skill.name = new_name
+                            if 'description' in source_dict:
+                                new_skill.description = source_dict['description']
+                            if 'routeVoicemailsBySkill' in source_dict:
+                                new_skill.routeVoicemailsBySkill = source_dict['routeVoicemailsBySkill']
+                            admin_client.service.createSkill(new_skill)
+                            logger.info(f"✓ Success with createSkill(skill_object)")
+                        except Exception as e2:
+                            logger.error(f"All createSkill attempts failed: {e2}")
+                            raise e2
+                    
+                    result["skills"]["created"].append(new_name)
+                    logger.info(f"✓ Created skill: {new_name}")
+                    
+                except Exception as e:
+                    error_msg = str(e)
+                    logger.error(f"✗ Failed to create skill {new_name}: {error_msg}")
+                    result["skills"]["failed"].append(f"{new_name}: {error_msg}")
+
+        # === CAMPAIGNS ===
+        logger.info("\nProcessing Campaigns...")
+        campaigns = config_client.service.getCampaigns()
+        
+        for c in campaigns:
+            if hasattr(c, 'name') and template_location in c.name and location not in c.name:
+                old_name = c.name
+                new_name = old_name.replace(template_location, location)
+                campaign_type = getattr(c, 'type', 'OUTBOUND')
+                
+                logger.info(f"\nAttempting to clone {campaign_type} campaign: {old_name} → {new_name}")
+                
+                try:
+                    safe_delete(config_client, "campaign", new_name)
+                    
+                    # Get complete campaign
                     if campaign_type == "INBOUND":
-                        source_campaign = config_client.service.getInboundCampaign(old_name)
+                        source = config_client.service.getInboundCampaign(old_name)
                     elif campaign_type == "AUTODIAL":
-                        source_campaign = config_client.service.getAutodialCampaign(old_name)
+                        source = config_client.service.getAutodialCampaign(old_name)
                     else:
-                        source_campaign = config_client.service.getOutboundCampaign(old_name)
+                        source = config_client.service.getOutboundCampaign(old_name)
                     
-                    # Deep copy to avoid modifying source
-                    new_campaign = copy.deepcopy(source_campaign)
+                    source_dict = serialize_object(source)
+                    logger.info(f"Source campaign properties: {list(source_dict.keys())[:10]}...")
                     
-                    # Change name and profile reference
-                    new_campaign.name = new_name
-                    if hasattr(new_campaign, 'profileName') and new_campaign.profileName:
-                        if template_location in new_campaign.profileName:
-                            new_campaign.profileName = new_campaign.profileName.replace(template_location, location)
+                    # Update location references
+                    source_dict['name'] = new_name
+                    if source_dict.get('profileName') and template_location in source_dict['profileName']:
+                        source_dict['profileName'] = source_dict['profileName'].replace(template_location, location)
+                    if source_dict.get('lists'):
+                        source_dict['lists'] = [l.replace(template_location, location) if template_location in l else l 
+                                                for l in source_dict['lists']]
+                    if source_dict.get('skills'):
+                        source_dict['skills'] = [s.replace(template_location, location) if template_location in s else s 
+                                                 for s in source_dict['skills']]
                     
-                    # Update list names if they exist
-                    if hasattr(new_campaign, 'lists') and new_campaign.lists:
-                        updated_lists = []
-                        for list_name in new_campaign.lists:
-                            if template_location in list_name:
-                                updated_lists.append(list_name.replace(template_location, location))
-                            else:
-                                updated_lists.append(list_name)
-                        new_campaign.lists = updated_lists
-                    
-                    # Create campaign
+                    # Recreate campaign
                     if campaign_type == "INBOUND":
-                        config_client.service.createInboundCampaign(new_campaign)
+                        new_camp = config_client.type_factory('ns0').inboundCampaign()
+                        create_method = config_client.service.createInboundCampaign
                     elif campaign_type == "AUTODIAL":
-                        config_client.service.createAutodialCampaign(new_campaign)
+                        new_camp = config_client.type_factory('ns0').autodialCampaign()
+                        create_method = config_client.service.createAutodialCampaign
                     else:
-                        config_client.service.createOutboundCampaign(new_campaign)
+                        new_camp = config_client.type_factory('ns0').outboundCampaign()
+                        create_method = config_client.service.createOutboundCampaign
                     
-                    result["campaigns"]["cloned"].append(new_name)
-                    created_campaigns.append((new_name, campaign_type))
-                    logger.info(f"✓ Cloned campaign: {new_name}")
+                    # Copy all properties
+                    for key, value in source_dict.items():
+                        if hasattr(new_camp, key) and value is not None:
+                            try:
+                                setattr(new_camp, key, value)
+                            except:
+                                pass
+                    
+                    create_method(new_camp)
+                    result["campaigns"]["created"].append(new_name)
+                    logger.info(f"✓ Created campaign: {new_name}")
                     
                     # Copy dispositions
                     try:
-                        source_dispositions = config_client.service.getDispositions(old_name)
-                        if source_dispositions:
-                            for disp in source_dispositions:
-                                # Deep copy disposition
-                                new_disp = copy.deepcopy(disp)
-                                config_client.service.createDisposition(new_name, new_disp)
-                            result["assignments"]["dispositions"].append(f"Copied {len(source_dispositions)} dispositions to {new_name}")
-                            logger.info(f"✓ Copied {len(source_dispositions)} dispositions to {new_name}")
+                        disps = config_client.service.getDispositions(old_name)
+                        for disp in disps:
+                            disp_dict = serialize_object(disp)
+                            new_disp = config_client.type_factory('ns0').disposition()
+                            for key, value in disp_dict.items():
+                                if hasattr(new_disp, key) and value is not None:
+                                    try:
+                                        setattr(new_disp, key, value)
+                                    except:
+                                        pass
+                            config_client.service.createDisposition(new_name, new_disp)
+                        logger.info(f"  ✓ Copied {len(disps)} dispositions")
                     except Exception as de:
-                        logger.warning(f"Could not copy dispositions for {new_name}: {de}")
-                    
+                        logger.warning(f"  Could not copy dispositions: {de}")
+                        
                 except Exception as e:
-                    msg = f"{new_name}: {str(e)}"
-                    result["campaigns"]["failed"].append(msg)
-                    logger.warning(f"✗ Failed: {msg}")
-                    
-        except Exception as e:
-            logger.error(f"Campaign section failed: {e}")
-            result["campaigns"]["failed"].append(str(e))
+                    error_msg = str(e)
+                    logger.error(f"✗ Failed to create campaign {new_name}: {error_msg}")
+                    result["campaigns"]["failed"].append(f"{new_name}: {error_msg}")
 
-        # ---------------------------------------------------------------
-        # 5 – Clone Lists (ONLY FROM TEMPLATE, with Manual list contents)
-        # ---------------------------------------------------------------
-        try:
-            lists_info = config_client.service.getListsInfo()
-            template_lists = []
-            
-            for l in lists_info:
-                list_name = getattr(l, "name", None)
-                if list_name and template_location in list_name and location not in list_name:
-                    template_lists.append(list_name)
-            
-            logger.info(f"Found {len(template_lists)} template lists from {template_location}.")
-            
-            for old_name in template_lists:
+        # === LISTS ===
+        logger.info("\nProcessing Lists...")
+        lists = config_client.service.getListsInfo()
+        
+        for l in lists:
+            if hasattr(l, 'name') and template_location in l.name and location not in l.name:
+                old_name = l.name
                 new_name = old_name.replace(template_location, location)
                 
+                logger.info(f"\nAttempting to create list: {new_name}")
+                
                 try:
-                    safe_delete_item(config_client, "list", new_name, logger)
-                    
-                    # Create list
+                    safe_delete(config_client, "list", new_name)
                     config_client.service.createList(new_name)
-                    result["lists"]["cloned"].append(new_name)
+                    result["lists"]["created"].append(new_name)
                     logger.info(f"✓ Created list: {new_name}")
-                    
-                    # Copy contents if "Manual" in name
-                    if "Manual" in old_name:
-                        try:
-                            # Create proper lookup criteria with empty criteria list
-                            lookup_criteria = admin_client.type_factory('ns0').crmLookupCriteria()
-                            lookup_criteria.criteria = []  # Empty list gets all records
-                            
-                            # Get records from source list
-                            records = admin_client.service.getContactRecords(old_name, lookup_criteria)
-                            
-                            if records and len(records) > 0:
-                                # Get field names
-                                fields_result = admin_client.service.getContactFields()
-                                field_names = [getattr(f, "name") for f in fields_result]
-                                
-                                # Prepare records for import
-                                records_to_import = []
-                                for record in records:
-                                    record_values = getattr(record, "values", None)
-                                    if record_values:
-                                        data = getattr(record_values, "data", [])
-                                        records_to_import.append(data)
-                                
-                                if records_to_import:
-                                    admin_client.service.addToList(new_name, field_names, records_to_import)
-                                    logger.info(f"✓ Copied {len(records_to_import)} records to {new_name}")
-                        except Exception as e:
-                            logger.warning(f"Could not copy list contents: {e}")
-                    
                 except Exception as e:
-                    msg = f"{new_name}: {str(e)}"
-                    result["lists"]["failed"].append(msg)
-                    logger.warning(f"✗ Failed: {msg}")
-                    
-        except Exception as e:
-            logger.error(f"List section failed: {e}")
-            result["lists"]["failed"].append(str(e))
+                    error_msg = str(e)
+                    logger.error(f"✗ Failed to create list {new_name}: {error_msg}")
+                    result["lists"]["failed"].append(f"{new_name}: {error_msg}")
 
-        # ---------------------------------------------------------------
-        # 6 – Assign Skills to Campaigns
-        # ---------------------------------------------------------------
-        logger.info("Starting skill assignments to campaigns...")
+        # Add notes
+        result["notes"].append(f"IMPORTANT: Configure campaign profile filters manually with Pipeline ID: {ghl_pipeline_id}")
+        result["notes"].append("Check Render logs for detailed WSDL method information")
         
-        for campaign_name, campaign_type in created_campaigns:
-            try:
-                # Get the campaign object
-                if campaign_type == "INBOUND":
-                    campaign_obj = config_client.service.getInboundCampaign(campaign_name)
-                elif campaign_type == "AUTODIAL":
-                    campaign_obj = config_client.service.getAutodialCampaign(campaign_name)
-                else:
-                    campaign_obj = config_client.service.getOutboundCampaign(campaign_name)
-                
-                # Ensure skills array exists
-                if not hasattr(campaign_obj, 'skills') or campaign_obj.skills is None:
-                    campaign_obj.skills = []
-                
-                # Add all created skills
-                skills_added = False
-                for skill_name in created_skills:
-                    if skill_name not in campaign_obj.skills:
-                        campaign_obj.skills.append(skill_name)
-                        skills_added = True
-                        result["assignments"]["skills"].append(f"{skill_name} → {campaign_name}")
-                
-                # Update campaign if skills were added
-                if skills_added:
-                    if campaign_type == "INBOUND":
-                        config_client.service.modifyInboundCampaign(campaign_obj)
-                    elif campaign_type == "AUTODIAL":
-                        config_client.service.modifyAutodialCampaign(campaign_obj)
-                    else:
-                        config_client.service.modifyOutboundCampaign(campaign_obj)
-                    logger.info(f"✓ Assigned skills to {campaign_name}")
-                        
-            except Exception as e:
-                msg = f"Failed to assign skills to {campaign_name}: {str(e)}"
-                result["assignments"]["failed"].append(msg)
-                logger.warning(f"✗ {msg}")
-
-        logger.info(f"✓ Finished clone for {location}")
+        logger.info(f"\n{'='*80}")
+        logger.info(f"CLONE COMPLETE: {template_location} → {location}")
+        logger.info(f"{'='*80}\n")
+        
         return {
             "status": "success",
-            "message": f"Clone completed for {location}!",
-            "details": result
+            "message": f"Cloned {template_location} to {location}",
+            "result": result
         }
 
     except Exception as e:
-        logger.error(f"Clone failed for {location}: {e}")
+        logger.error(f"Clone operation failed: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail=str(e))
 
 
