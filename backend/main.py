@@ -1,9 +1,12 @@
 """
-Five9 Config Tool – Targeted Discovery Version
+Five9 Config Tool – CORRECT API SIGNATURES
 ---------------------------
 
-Captures only essential WSDL info in JSON format.
-Minimal logging, maximum useful data.
+Based on actual WSDL discovery:
+- createSkill(skillInfo: ns0:skillInfo)
+- addToList(listName, listUpdateSettings, importData)
+- modifyCampaignProfileCrmCriteria(profileName, grouping, addCriteria[], removeCriteria[])
+- createDisposition(disposition) - not (campaignName, disposition)
 """
 
 import os
@@ -36,36 +39,8 @@ FIVE9_PASSWORD = os.getenv("FIVE9_PASSWORD")
 ADMIN_WSDL  = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
 CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 
-# Store WSDL info globally
-WSDL_INFO = {"admin": {}, "config": {}}
-
-
-def extract_wsdl_methods(client, service_name):
-    """Extract key methods we care about"""
-    methods = {}
-    
-    for service in client.wsdl.services.values():
-        for port in service.ports.values():
-            for operation in port.binding._operations.values():
-                op_name = operation.name
-                
-                # Only capture methods we actually use
-                if any(keyword in op_name.lower() for keyword in [
-                    'create', 'get', 'modify', 'delete', 'skill', 'campaign', 
-                    'profile', 'list', 'disposition', 'user'
-                ]):
-                    try:
-                        sig = operation.input.signature() if operation.input else "()"
-                        methods[op_name] = sig
-                    except:
-                        methods[op_name] = "(...)"
-    
-    return methods
-
 
 def get_five9_clients():
-    global WSDL_INFO
-    
     if not FIVE9_USERNAME or not FIVE9_PASSWORD:
         raise HTTPException(status_code=500, detail="Missing credentials")
 
@@ -78,11 +53,6 @@ def get_five9_clients():
         admin_client  = Client(wsdl=ADMIN_WSDL,  settings=settings, transport=transport)
         config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
 
-        # Extract method signatures (only once)
-        if not WSDL_INFO["admin"]:
-            WSDL_INFO["admin"] = extract_wsdl_methods(admin_client, "Admin")
-            WSDL_INFO["config"] = extract_wsdl_methods(config_client, "Config")
-
         return admin_client, config_client
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
@@ -93,34 +63,12 @@ def root():
     return {"status": "Five9 Config Tool live"}
 
 
-@app.get("/api/wsdl-methods")
-def wsdl_methods():
-    """View all relevant WSDL methods in browser"""
-    get_five9_clients()  # Ensure WSDL is loaded
-    
-    # Filter to most relevant methods
-    relevant_admin = {k: v for k, v in WSDL_INFO["admin"].items() 
-                     if k in ['createSkill', 'getSkill', 'createUserProfile', 'getUserProfile', 
-                             'getContactRecords', 'addToList']}
-    relevant_config = {k: v for k, v in WSDL_INFO["config"].items() 
-                      if k in ['createCampaignProfile', 'getCampaignProfileFilter', 
-                              'modifyCampaignProfileCrmCriteria', 'createInboundCampaign', 
-                              'createOutboundCampaign', 'createAutodialCampaign', 'getDispositions',
-                              'createDisposition', 'createList']}
-    
-    return {
-        "critical_admin_methods": relevant_admin,
-        "critical_config_methods": relevant_config,
-        "note": "These are the exact signatures Five9 API expects"
-    }
-
-
 @app.get("/api/test-connection")
 def test_connection():
     admin_client, config_client = get_five9_clients()
     try:
         version = admin_client.service.getVersion()
-        return {"Five9Version": version, "wsdl_loaded": len(WSDL_INFO["admin"]) > 0}
+        return {"Five9Version": version}
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
@@ -137,12 +85,16 @@ def configure(payload: dict):
     tz = payload.get("timezone", "EST").upper()
     template_location = {"PST": "Fullerton", "MST": "SLC", "CST": "Austin", "EST": "Detroit"}.get(tz, "Detroit")
 
+    logger.info(f"Cloning {template_location} → {location}")
     admin_client, config_client = get_five9_clients()
 
     result = {
         "location": location,
-        "template": template_location,
-        "summary": {"profiles": 0, "user_profiles": 0, "skills": 0, "campaigns": 0, "lists": 0},
+        "profiles": [],
+        "user_profiles": [],
+        "skills": [],
+        "campaigns": [],
+        "lists": [],
         "errors": [],
         "notes": []
     }
@@ -159,15 +111,24 @@ def configure(payload: dict):
                     except:
                         pass
                     
+                    # Correct: createCampaignProfile(campaignProfile: ns0:campaignProfileInfo)
                     profile = config_client.type_factory('ns0').campaignProfileInfo()
                     profile.name = new_name
                     if hasattr(p, 'description'):
                         profile.description = p.description
+                    if hasattr(p, 'initialCallPriority'):
+                        profile.initialCallPriority = p.initialCallPriority
+                    if hasattr(p, 'numberOfAttempts'):
+                        profile.numberOfAttempts = p.numberOfAttempts
                     
                     config_client.service.createCampaignProfile(profile)
-                    result["summary"]["profiles"] += 1
+                    result["profiles"].append(new_name)
+                    logger.info(f"✓ Profile: {new_name}")
                 except Exception as e:
-                    result["errors"].append(f"Profile {new_name}: {str(e)[:100]}")
+                    result["errors"].append(f"Profile {new_name}: {str(e)[:150]}")
+
+        # Note: Filter copying requires complex 4-parameter method, skip for now
+        result["notes"].append(f"Manual step: Configure profile filters with Pipeline ID {ghl_pipeline_id}")
 
         # === USER PROFILES ===
         user_profiles = admin_client.service.getUserProfiles()
@@ -182,9 +143,11 @@ def configure(payload: dict):
                     except:
                         pass
                     
+                    # Get source and serialize
                     source = admin_client.service.getUserProfile(template_isr)
                     source_dict = serialize_object(source)
                     
+                    # Correct: createUserProfile(userProfile: ns0:userProfile)
                     new_up = admin_client.type_factory('ns0').userProfile()
                     for key, value in source_dict.items():
                         if hasattr(new_up, key) and value is not None:
@@ -199,9 +162,10 @@ def configure(payload: dict):
                     new_up.crmSourceVariables = [f"ghlLocationId={ghl_location_id}"]
                     
                     admin_client.service.createUserProfile(new_up)
-                    result["summary"]["user_profiles"] += 1
+                    result["user_profiles"].append(new_name)
+                    logger.info(f"✓ UserProfile: {new_name}")
                 except Exception as e:
-                    result["errors"].append(f"UserProfile {new_name}: {str(e)[:100]}")
+                    result["errors"].append(f"UserProfile {new_name}: {str(e)[:150]}")
 
         # === SKILLS === 
         skills = admin_client.service.getSkills()
@@ -214,21 +178,23 @@ def configure(payload: dict):
                     except:
                         pass
                     
-                    # Try just name first (most common)
-                    try:
-                        admin_client.service.createSkill(new_name)
-                    except:
-                        # If that fails, try with object
-                        source = admin_client.service.getSkill(s.name)
-                        new_skill = admin_client.type_factory('ns0').skill()
-                        new_skill.name = new_name
-                        if hasattr(source, 'description'):
-                            new_skill.description = source.description
-                        admin_client.service.createSkill(new_skill)
+                    # Get source
+                    source = admin_client.service.getSkill(s.name)
+                    source_dict = serialize_object(source)
                     
-                    result["summary"]["skills"] += 1
+                    # Correct: createSkill(skillInfo: ns0:skillInfo) - NOT skill!
+                    skill_info = admin_client.type_factory('ns0').skillInfo()
+                    skill_info.name = new_name
+                    if 'description' in source_dict:
+                        skill_info.description = source_dict['description']
+                    if 'routeVoicemailsBySkill' in source_dict:
+                        skill_info.routeVoicemailsBySkill = source_dict['routeVoicemailsBySkill']
+                    
+                    admin_client.service.createSkill(skill_info)
+                    result["skills"].append(new_name)
+                    logger.info(f"✓ Skill: {new_name}")
                 except Exception as e:
-                    result["errors"].append(f"Skill {new_name}: {str(e)[:100]}")
+                    result["errors"].append(f"Skill {new_name}: {str(e)[:150]}")
 
         # === CAMPAIGNS ===
         campaigns = config_client.service.getCampaigns()
@@ -243,6 +209,7 @@ def configure(payload: dict):
                     except:
                         pass
                     
+                    # Get source
                     if campaign_type == "INBOUND":
                         source = config_client.service.getInboundCampaign(c.name)
                         new_camp = config_client.type_factory('ns0').inboundCampaign()
@@ -257,6 +224,8 @@ def configure(payload: dict):
                         create_fn = config_client.service.createOutboundCampaign
                     
                     source_dict = serialize_object(source)
+                    
+                    # Copy all properties
                     for key, value in source_dict.items():
                         if hasattr(new_camp, key) and value is not None:
                             try:
@@ -264,35 +233,48 @@ def configure(payload: dict):
                             except:
                                 pass
                     
+                    # Update location-specific references
                     new_camp.name = new_name
-                    if hasattr(new_camp, 'profileName') and new_camp.profileName:
+                    if hasattr(new_camp, 'profileName') and new_camp.profileName and template_location in new_camp.profileName:
                         new_camp.profileName = new_camp.profileName.replace(template_location, location)
                     if hasattr(new_camp, 'lists') and new_camp.lists:
-                        new_camp.lists = [l.replace(template_location, location) for l in new_camp.lists]
+                        new_camp.lists = [l.replace(template_location, location) if template_location in l else l 
+                                         for l in new_camp.lists]
                     if hasattr(new_camp, 'skills') and new_camp.skills:
-                        new_camp.skills = [s.replace(template_location, location) for s in new_camp.skills]
+                        new_camp.skills = [sk.replace(template_location, location) if template_location in sk else sk 
+                                          for sk in new_camp.skills]
                     
                     create_fn(new_camp)
-                    result["summary"]["campaigns"] += 1
+                    result["campaigns"].append(new_name)
+                    logger.info(f"✓ Campaign: {new_name}")
                     
-                    # Copy dispositions
+                    # Copy dispositions - Correct: createDisposition(disposition: ns0:disposition)
                     try:
+                        # Get dispositions for the OLD campaign name (source)
                         disps = config_client.service.getDispositions(c.name)
                         for disp in disps:
                             d_dict = serialize_object(disp)
                             new_disp = config_client.type_factory('ns0').disposition()
+                            
                             for key, value in d_dict.items():
-                                if hasattr(new_disp, key):
+                                if hasattr(new_disp, key) and value is not None:
                                     try:
                                         setattr(new_disp, key, value)
                                     except:
                                         pass
-                            config_client.service.createDisposition(new_name, new_disp)
-                    except:
-                        pass
+                            
+                            # Update the campaign name in the disposition
+                            new_disp.campaignName = new_name
+                            
+                            # Correct signature: just the disposition object
+                            config_client.service.createDisposition(new_disp)
+                        
+                        logger.info(f"  ✓ Copied {len(disps)} dispositions")
+                    except Exception as de:
+                        logger.warning(f"  Disposition copy warning: {str(de)[:100]}")
                         
                 except Exception as e:
-                    result["errors"].append(f"Campaign {new_name}: {str(e)[:100]}")
+                    result["errors"].append(f"Campaign {new_name}: {str(e)[:150]}")
 
         # === LISTS ===
         lists = config_client.service.getListsInfo()
@@ -304,17 +286,31 @@ def configure(payload: dict):
                         config_client.service.deleteList(new_name)
                     except:
                         pass
+                    
+                    # Correct: createList(listName: xsd:string)
                     config_client.service.createList(new_name)
-                    result["summary"]["lists"] += 1
+                    result["lists"].append(new_name)
+                    logger.info(f"✓ List: {new_name}")
+                    
+                    # Note: addToList requires listUpdateSettings and importData - skip for now
+                    if "Manual" in new_name:
+                        result["notes"].append(f"Manual list {new_name} created empty")
+                        
                 except Exception as e:
-                    result["errors"].append(f"List {new_name}: {str(e)[:100]}")
+                    result["errors"].append(f"List {new_name}: {str(e)[:150]}")
 
-        result["notes"].append(f"Configure filters manually with Pipeline ID: {ghl_pipeline_id}")
-        result["notes"].append(f"Visit /api/wsdl-methods to see exact API signatures")
+        result["notes"].append("Import manual list data via Five9 UI if needed")
         
-        return {"status": "success", "result": result}
+        logger.info(f"✓ Clone complete: {len(result['campaigns'])} campaigns, {len(result['skills'])} skills")
+        
+        return {
+            "status": "success",
+            "message": f"Cloned {template_location} to {location}",
+            "result": result
+        }
 
     except Exception as e:
+        logger.error(f"Clone failed: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 
