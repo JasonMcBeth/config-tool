@@ -124,11 +124,45 @@ def configure(payload: dict):
                     config_client.service.createCampaignProfile(profile)
                     result["profiles"].append(new_name)
                     logger.info(f"✓ Profile: {new_name}")
+                    
+                    # Now copy and update the filter
+                    try:
+                        # Get source filter
+                        source_filter = config_client.service.getCampaignProfileFilter(p.name)
+                        
+                        if source_filter and hasattr(source_filter, 'crmCriteria'):
+                            # Get the grouping from source
+                            grouping = source_filter.crmCriteria
+                            
+                            # Recursively update pipeline ID in the grouping
+                            def update_pipeline_in_grouping(obj):
+                                if hasattr(obj, 'criteria') and obj.criteria:
+                                    for crit in obj.criteria:
+                                        if hasattr(crit, 'field') and crit.field == 'ghlStageID':
+                                            crit.value = str(ghl_pipeline_id)
+                                        # Recurse if nested grouping
+                                        if hasattr(crit, 'criteria'):
+                                            update_pipeline_in_grouping(crit)
+                                if hasattr(obj, 'groups') and obj.groups:
+                                    for grp in obj.groups:
+                                        update_pipeline_in_grouping(grp)
+                            
+                            update_pipeline_in_grouping(grouping)
+                            
+                            # Correct signature: profileName, grouping, addCriteria[], removeCriteria[]
+                            config_client.service.modifyCampaignProfileCrmCriteria(
+                                new_name,  # profileName
+                                grouping,  # grouping object
+                                [],        # addCriteria (empty)
+                                []         # removeCriteria (empty)
+                            )
+                            logger.info(f"  ✓ Copied filter with Pipeline ID {ghl_pipeline_id}")
+                    except Exception as fe:
+                        logger.warning(f"  Filter warning: {str(fe)[:100]}")
+                        result["notes"].append(f"Manual: Set filter for {new_name} with Pipeline ID {ghl_pipeline_id}")
+                    
                 except Exception as e:
                     result["errors"].append(f"Profile {new_name}: {str(e)[:150]}")
-
-        # Note: Filter copying requires complex 4-parameter method, skip for now
-        result["notes"].append(f"Manual step: Configure profile filters with Pipeline ID {ghl_pipeline_id}")
 
         # === USER PROFILES ===
         user_profiles = admin_client.service.getUserProfiles()
