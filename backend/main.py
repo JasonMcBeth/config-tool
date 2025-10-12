@@ -8,14 +8,35 @@ from zeep.exceptions import Fault
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
-# --- Configuration & FastAPI Setup (same as before) ---
-# ...
+# --- Configuration ---
+# This map is the starting point. It connects a timezone to a location name to search for.
+DEFAULT_LOCATION_MAP = {
+    "CST": "Brookfield",
+    "EST": "Miami",
+    "MST": "Phoenix",
+    "PST": "Fullerton"
+}
 
+# Five9 WSDL URLs
+ADMIN_WSDL = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
+CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
+
+# --- FastAPI Setup ---
+# CORRECT: The FastAPI app instance is created here, before it's used.
+app = FastAPI()
+
+class ConfigPayload(BaseModel):
+    username: str
+    password: str
+    location: str # The NEW location name, e.g., "Chevy Chase"
+    timezone: str
+
+# --- The API Endpoint ---
 @app.post("/api/configure")
 async def create_configuration(payload: ConfigPayload):
     print(f"--- Received request for new location: '{payload.location}' ({payload.timezone}) ---")
     
-    # ADDED: Sanitize the location name to replace spaces with underscores
+    # Sanitize the location name to replace spaces with underscores
     sanitized_location_name = payload.location.replace(' ', '_')
     print(f"--- Sanitized location name to: '{sanitized_location_name}' ---")
 
@@ -27,7 +48,6 @@ async def create_configuration(payload: ConfigPayload):
         print(f"-> Using '{default_location}' as the template search pattern.")
 
         # Initialize SOAP Clients
-        # ... (client initialization is the same)
         session = requests.Session()
         session.auth = HTTPBasicAuth(payload.username, payload.password)
         transport = Transport(session=session, timeout=60)
@@ -35,13 +55,11 @@ async def create_configuration(payload: ConfigPayload):
         config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
         admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=transport)
 
-        # MODIFIED: All instances of 'payload.location' are now 'sanitized_location_name'
-        
         # Step 2: Search and Clone all matching SKILLS
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_to_clone = config_client.service.getSkillsInfo(skillNamePattern=default_location)
         for skill in skills_to_clone:
-            new_skill_name = skill.name.replace(default_location, sanitized_location_name) # MODIFIED
+            new_skill_name = skill.name.replace(default_location, sanitized_location_name)
             print(f"  - Cloning '{skill.name}' -> '{new_skill_name}'")
             config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
 
@@ -49,7 +67,7 @@ async def create_configuration(payload: ConfigPayload):
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
         profiles_to_clone = admin_client.service.getUserProfilesInfo(profileNamePattern=default_location)
         for profile in profiles_to_clone:
-            new_profile_name = profile.name.replace(default_location, sanitized_location_name) # MODIFIED
+            new_profile_name = profile.name.replace(default_location, sanitized_location_name)
             print(f"  - Cloning '{profile.name}' -> '{new_profile_name}'")
             admin_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
 
@@ -57,8 +75,8 @@ async def create_configuration(payload: ConfigPayload):
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
         groups_to_clone = admin_client.service.getAgentGroups(groupNamePattern=default_location)
         for group in groups_to_clone:
-            new_group_name = group.name.replace(default_location, sanitized_location_name) # MODIFIED
-            print(f"  - Cloning '{group.name}' -> '{new_group_name}'")
+            new_group_name = group.name.replace(default_location, sanitized_location_name)
+            print(f"  - Creating '{new_group_name}'")
             try:
                 admin_client.service.createAgentGroup(groupName=new_group_name)
             except Fault as e:
@@ -68,22 +86,20 @@ async def create_configuration(payload: ConfigPayload):
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
         lists_to_clone = config_client.service.getListsInfo(listNamePattern=default_location)
         newly_created_campaign_lists = []
-        manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound" # MODIFIED
+        manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         
         for flist in lists_to_clone:
-            new_list_name = flist.name.replace(default_location, sanitized_location_name) # MODIFIED
+            new_list_name = flist.name.replace(default_location, sanitized_location_name)
             print(f"  - Cloning '{flist.name}' -> '{new_list_name}'")
             config_client.service.cloneList(name=flist.name, newName=new_list_name)
             if "Manual" not in new_list_name:
                 newly_created_campaign_lists.append(new_list_name)
 
-        # ... and so on for the rest of the script ...
-        
         # Step 6: Search and Clone all matching CAMPAIGN PROFILES
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         campaign_profiles_to_clone = config_client.service.getCampaignProfiles(profileNamePattern=default_location)
         for cp in campaign_profiles_to_clone:
-            new_cp_name = cp.name.replace(default_location, sanitized_location_name) # MODIFIED
+            new_cp_name = cp.name.replace(default_location, sanitized_location_name)
             print(f"  - Cloning '{cp.name}' -> '{new_cp_name}'")
             config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
 
@@ -91,21 +107,47 @@ async def create_configuration(payload: ConfigPayload):
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
         campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=default_location)
         for camp in campaigns_to_clone:
-            new_camp_name = camp.name.replace(default_location, sanitized_location_name) # MODIFIED
+            new_camp_name = camp.name.replace(default_location, sanitized_location_name)
             print(f"  - Cloning '{camp.name}' -> '{new_camp_name}'")
             config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
 
-        # Step 8: Read and insert lead from CSV
-        # ... (This logic is unchanged)
-        
+        # Step 8: Read the first lead from the CSV and insert it into the Manual Outbound list
+        print(f"Step 8: Inserting lead from 'DNC Manual.csv' into '{manual_outbound_list_name}'...")
+        try:
+            with open('DNC Manual.csv', mode='r', encoding='utf-8') as csvfile:
+                reader = csv.DictReader(csvfile)
+                first_record = next(reader, None)
+
+                if first_record and 'number' in first_record:
+                    record_to_add = [{'number': first_record['number']}]
+                    fields = ['number']
+                    
+                    list_add_records = admin_client.get_type('ns0:listAddRecords')()
+                    list_add_records.fields = fields
+                    list_add_records.records = record_to_add
+                    
+                    admin_client.service.addRecordsToList(
+                        listName=manual_outbound_list_name,
+                        listAddRecords=list_add_records
+                    )
+                    print(f"-> Successfully inserted record: {record_to_add[0]}")
+                elif not first_record:
+                    print("-> CSV file is empty. No record to insert.")
+                else:
+                    print("-> ERROR: CSV file is missing the 'number' column header.")
+        except FileNotFoundError:
+            print("-> WARNING: 'DNC Manual.csv' not found. Skipping lead insert.")
+        except Exception as e:
+            print(f"-> ERROR during lead insert: {e}")
+
         # Step 9: Re-link Cloned Campaigns with other new Cloned Objects
         print("Step 9: Re-linking all cloned objects...")
         for camp in campaigns_to_clone:
             original_camp_details = config_client.service.getCampaign(camp.name)
-            new_camp_name = camp.name.replace(default_location, sanitized_location_name) # MODIFIED
+            new_camp_name = camp.name.replace(default_location, sanitized_location_name)
             
-            new_profile_name_to_link = original_camp_details.profileName.replace(default_location, sanitized_location_name) # MODIFIED
-            new_skill_name_to_link = original_camp_details.skillName.replace(default_location, sanitized_location_name) # MODIFIED
+            new_profile_name_to_link = original_camp_details.profileName.replace(default_location, sanitized_location_name)
+            new_skill_name_to_link = original_camp_details.skillName.replace(default_location, sanitized_location_name)
 
             print(f"  - Modifying '{new_camp_name}': Setting Profile to '{new_profile_name_to_link}' and Skill to '{new_skill_name_to_link}'")
 
@@ -119,7 +161,6 @@ async def create_configuration(payload: ConfigPayload):
 
         return {"message": f"Successfully created configuration for {payload.location}."}
 
-    # ... (Exception handling is the same)
     except Fault as e:
         print(f"!!! FIVE9 API FAULT CAUGHT: {e.message} !!!")
         raise HTTPException(status_code=400, detail=f"Five9 API Error: {e.message}")
