@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.1.0")
+app = FastAPI(title="Five9 Config Backend", version="1.1.1-debug")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -92,14 +92,26 @@ async def create_configuration(payload: ConfigPayload):
         # 🔁 CLONING LOGIC
         # ==============================================================
 
-        # --- Skills ---
+        # --- Skills (DEBUG MODE) ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
         skills_to_clone = skills_response if skills_response else []
-        for skill in skills_to_clone:
-            # CORRECTED: The attribute is .skillName, not .name
-            new_skill_name = skill.skillName.replace(default_location, sanitized_location_name)
-            config_client.service.cloneSkill(name=skill.skillName, newName=new_skill_name)
+
+        # --- TEMPORARY DEBUG CODE TO INSPECT THE OBJECT ---
+        if skills_to_clone:
+            print("--- 🕵️ DEBUG: Inspecting the first skill object ---")
+            first_skill = skills_to_clone[0]
+            print(first_skill)
+            print("--- End of object inspection ---")
+        else:
+            print("--- DEBUG: No skills found matching the pattern. ---")
+        # --- END OF TEMPORARY DEBUG CODE ---
+
+        # The original loop is temporarily disabled
+        # for skill in skills_to_clone:
+        #     new_skill_name = skill.skillName.replace(default_location, sanitized_location_name)
+        #     config_client.service.cloneSkill(name=skill.skillName, newName=new_skill_name)
+
 
         # --- User Profiles ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
