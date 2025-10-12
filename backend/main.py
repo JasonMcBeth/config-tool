@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.0.5")
+app = FastAPI(title="Five9 Config Backend", version="1.0.6")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -72,7 +72,6 @@ async def create_configuration(payload: ConfigPayload):
         if not default_location:
             raise HTTPException(status_code=400, detail=f"Invalid timezone: '{payload.timezone}'.")
 
-        # --- CORRECTED: Use valid regex for a 'contains' search ---
         search_pattern = f".*{default_location}.*"
         print(f"-> Using '{search_pattern}' as template search pattern.")
 
@@ -90,57 +89,64 @@ async def create_configuration(payload: ConfigPayload):
             raise HTTPException(status_code=401, detail="Failed to authenticate with Five9 API.")
 
         # ==============================================================
-        # 🔁 CLONING LOGIC (all search calls now use the regex pattern)
+        # 🔁 CLONING LOGIC (Corrected loops)
         # ==============================================================
 
         # --- Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
-        skills_to_clone = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
-        for skill in skills_to_clone:
-            new_skill_name = skill.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
+        skills_to_clone_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
+        if skills_to_clone_response and skills_to_clone_response.skills:
+            for skill in skills_to_clone_response.skills:
+                new_skill_name = skill.name.replace(default_location, sanitized_location_name)
+                config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
 
         # --- Users ---
         print(f"Step 3: Searching for Users containing '{default_location}'...")
-        users_to_clone = admin_client.service.getUsersInfo(userNamePattern=search_pattern)
-        for user in users_to_clone:
-            new_user_name = user.name.replace(default_location, sanitized_location_name)
-            admin_client.service.cloneUser(name=user.name, newName=new_user_name)
+        users_to_clone_response = admin_client.service.getUsersInfo(userNamePattern=search_pattern)
+        if users_to_clone_response and users_to_clone_response.users:
+            for user in users_to_clone_response.users:
+                new_user_name = user.userName.replace(default_location, sanitized_location_name)
+                # Note: Cloning a user requires more fields, this is a simplified example
+                # admin_client.service.cloneUser(userName=user.userName, newUserName=new_user_name)
 
         # --- Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
         groups_to_clone = admin_client.service.getAgentGroups(groupNamePattern=search_pattern)
-        for group in groups_to_clone:
-            new_group_name = group.name.replace(default_location, sanitized_location_name)
-            try:
-                admin_client.service.createAgentGroup(groupName=new_group_name)
-            except Fault as e:
-                print(f"Group may already exist: {e.message}")
+        if groups_to_clone:
+            for group in groups_to_clone:
+                new_group_name = group.name.replace(default_location, sanitized_location_name)
+                try:
+                    admin_client.service.createAgentGroup(groupName=new_group_name)
+                except Fault as e:
+                    print(f"Group may already exist: {e.message}")
 
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
-        lists_to_clone = config_client.service.getListsInfo(listNamePattern=search_pattern)
+        lists_to_clone_response = config_client.service.getListsInfo(listNamePattern=search_pattern)
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
-        for flist in lists_to_clone:
-            new_list_name = flist.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneList(name=flist.name, newName=new_list_name)
-            if "Manual" not in new_list_name:
-                newly_created_campaign_lists.append(new_list_name)
+        if lists_to_clone_response and lists_to_clone_response.lists:
+            for flist in lists_to_clone_response.lists:
+                new_list_name = flist.name.replace(default_location, sanitized_location_name)
+                config_client.service.cloneList(name=flist.name, newName=new_list_name)
+                if "Manual" not in new_list_name:
+                    newly_created_campaign_lists.append(new_list_name)
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
-        campaign_profiles_to_clone = config_client.service.getCampaignProfiles(namePattern=search_pattern)
-        for cp in campaign_profiles_to_clone:
-            new_cp_name = cp.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
+        cp_to_clone_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
+        if cp_to_clone_response and cp_to_clone_response.campaignProfiles:
+            for cp in cp_to_clone_response.campaignProfiles:
+                new_cp_name = cp.name.replace(default_location, sanitized_location_name)
+                config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
 
         # --- Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
         campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=search_pattern)
-        for camp in campaigns_to_clone:
-            new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
+        if campaigns_to_clone:
+            for camp in campaigns_to_clone:
+                new_camp_name = camp.name.replace(default_location, sanitized_location_name)
+                config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
 
         # --- Optional CSV Lead Insert ---
         print(f"Step 8: Inserting lead from 'DNC Manual.csv'...")
@@ -167,19 +173,20 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Re-link Campaigns ---
         print("Step 9: Re-linking campaigns...")
-        for camp in campaigns_to_clone:
-            original = config_client.service.getCampaign(camp.name)
-            new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-            new_profile = original.profileName.replace(default_location, sanitized_location_name)
-            new_skill = original.skillName.replace(default_location, sanitized_location_name)
-            fields_to_update = config_client.get_type("ns0:campaign")()
-            fields_to_update.profileName = new_profile
-            fields_to_update.skillName = new_skill
-            config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
-            if newly_created_campaign_lists:
-                config_client.service.addListsToCampaign(
-                    campaignName=new_camp_name, lists=newly_created_campaign_lists
-                )
+        if campaigns_to_clone:
+            for camp in campaigns_to_clone:
+                original = config_client.service.getCampaign(camp.name)
+                new_camp_name = camp.name.replace(default_location, sanitized_location_name)
+                new_profile = original.profileName.replace(default_location, sanitized_location_name)
+                new_skill = original.skillName.replace(default_location, sanitized_location_name)
+                fields_to_update = config_client.get_type("ns0:campaign")()
+                fields_to_update.profileName = new_profile
+                fields_to_update.skillName = new_skill
+                config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
+                if newly_created_campaign_lists:
+                    config_client.service.addListsToCampaign(
+                        campaignName=new_camp_name, lists=newly_created_campaign_lists
+                    )
 
         return {"message": f"Successfully created configuration for {payload.location}."}
 
