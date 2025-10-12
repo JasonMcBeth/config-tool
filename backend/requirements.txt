@@ -1,5 +1,5 @@
+zeep
 fastapi
 uvicorn
 requests
-zeep
 pydantic
