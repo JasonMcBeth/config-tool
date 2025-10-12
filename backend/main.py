@@ -107,7 +107,7 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
-        groups_to_clone = admin_client.service.getAgentGroups(namePattern=default_location)
+        groups_to_clone = admin_client.service.getAgentGroups(groupNamePattern=default_location)
         for group in groups_to_clone:
             new_group_name = group.name.replace(default_location, sanitized_location_name)
             try:
