@@ -128,7 +128,7 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
-        campaign_profiles_to_clone = config_client.service.getCampaignProfiles(campaignProfileNamePattern=default_location)
+        campaign_profiles_to_clone = config_client.service.getCampaignProfiles(NamePattern=default_location)
         for cp in campaign_profiles_to_clone:
             new_cp_name = cp.name.replace(default_location, sanitized_location_name)
             config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
