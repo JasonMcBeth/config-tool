@@ -20,7 +20,7 @@ DEFAULT_LOCATION_MAP = {
     "PST": "Fullerton"
 }
 
-# ⚠️ Update region (us2, eu1, etc.) if your Five9 instance uses a specific domain.
+# ⚠️ Adjust these if your Five9 region is different (e.g. api.us2.five9.com)
 ADMIN_WSDL = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
 CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 
@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.0.2")
+app = FastAPI(title="Five9 Config Backend", version="1.0.3")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -47,7 +47,7 @@ app.add_middleware(
 )
 
 # ==============================================================
-# 📦 PAYLOAD MODEL
+# 📦 REQUEST MODEL
 # ==============================================================
 
 class ConfigPayload(BaseModel):
@@ -83,19 +83,19 @@ async def create_configuration(payload: ConfigPayload):
         try:
             config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
             admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=transport)
-        except Exception as e:
+        except Exception:
             print("!!! SOAP client initialization failed !!!")
             traceback.print_exc()
             raise HTTPException(status_code=401, detail="Failed to authenticate with Five9 API. Check credentials or WSDL URL.")
 
         # ==============================================================
-        # 🔁 CLONING LOGIC
+        # 🔁 CLONING LOGIC (All namePattern parameters fixed)
         # ==============================================================
 
         # --- Step 2: Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         try:
-            skills_to_clone = config_client.service.getSkillsInfo(skillNamePattern=default_location)
+            skills_to_clone = config_client.service.getSkillsInfo(namePattern=default_location)
         except Exception as e:
             traceback.print_exc()
             raise HTTPException(status_code=502, detail=f"Error fetching skills: {e}")
@@ -108,10 +108,10 @@ async def create_configuration(payload: ConfigPayload):
             except Fault as f:
                 print(f"Skill clone failed: {f.message}")
 
-        # --- Step 3: Users (Fixed) ---
+        # --- Step 3: Users ---
         print(f"Step 3: Searching for Users containing '{default_location}'...")
         try:
-            users_to_clone = admin_client.service.getUsersInfo(userNamePattern=default_location)
+            users_to_clone = admin_client.service.getUsersInfo(namePattern=default_location)
         except Exception as e:
             traceback.print_exc()
             raise HTTPException(status_code=502, detail=f"Error fetching users: {e}")
@@ -127,7 +127,7 @@ async def create_configuration(payload: ConfigPayload):
         # --- Step 4: Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
         try:
-            groups_to_clone = admin_client.service.getAgentGroups(groupNamePattern=default_location)
+            groups_to_clone = admin_client.service.getAgentGroups(namePattern=default_location)
         except Exception as e:
             traceback.print_exc()
             raise HTTPException(status_code=502, detail=f"Error fetching agent groups: {e}")
@@ -142,7 +142,12 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Step 5: Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
-        lists_to_clone = config_client.service.getListsInfo(listNamePattern=default_location)
+        try:
+            lists_to_clone = config_client.service.getListsInfo(namePattern=default_location)
+        except Exception as e:
+            traceback.print_exc()
+            raise HTTPException(status_code=502, detail=f"Error fetching lists: {e}")
+
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
 
@@ -159,7 +164,7 @@ async def create_configuration(payload: ConfigPayload):
         # --- Step 6: Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         try:
-            campaign_profiles_to_clone = config_client.service.getCampaignProfiles(profileNamePattern=default_location)
+            campaign_profiles_to_clone = config_client.service.getCampaignProfiles(namePattern=default_location)
         except Exception as e:
             traceback.print_exc()
             raise HTTPException(status_code=502, detail=f"Error fetching campaign profiles: {e}")
@@ -175,7 +180,7 @@ async def create_configuration(payload: ConfigPayload):
         # --- Step 7: Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
         try:
-            campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=default_location)
+            campaigns_to_clone = config_client.service.getCampaigns(namePattern=default_location)
         except Exception as e:
             traceback.print_exc()
             raise HTTPException(status_code=502, detail=f"Error fetching campaigns: {e}")
@@ -192,13 +197,13 @@ async def create_configuration(payload: ConfigPayload):
         print(f"Step 8: Inserting lead from 'DNC Manual.csv'...")
         try:
             csv_path = os.path.join(os.path.dirname(__file__), "DNC Manual.csv")
-            with open(csv_path, mode='r', encoding='utf-8') as csvfile:
+            with open(csv_path, mode="r", encoding="utf-8") as csvfile:
                 reader = csv.DictReader(csvfile)
                 first_record = next(reader, None)
-                if first_record and 'number' in first_record:
-                    record_to_add = [{'number': first_record['number']}]
-                    fields = ['number']
-                    list_add_records = admin_client.get_type('ns0:listAddRecords')()
+                if first_record and "number" in first_record:
+                    record_to_add = [{"number": first_record["number"]}]
+                    fields = ["number"]
+                    list_add_records = admin_client.get_type("ns0:listAddRecords")()
                     list_add_records.fields = fields
                     list_add_records.records = record_to_add
                     admin_client.service.addRecordsToList(
@@ -208,7 +213,7 @@ async def create_configuration(payload: ConfigPayload):
                     print(f"-> Inserted record: {record_to_add[0]}")
         except FileNotFoundError:
             print("-> WARNING: 'DNC Manual.csv' not found. Skipping insert.")
-        except Exception as e:
+        except Exception:
             print("-> ERROR during lead insert:")
             traceback.print_exc()
 
@@ -219,12 +224,15 @@ async def create_configuration(payload: ConfigPayload):
             new_camp_name = camp.name.replace(default_location, sanitized_location_name)
             new_profile = original_camp_details.profileName.replace(default_location, sanitized_location_name)
             new_skill = original_camp_details.skillName.replace(default_location, sanitized_location_name)
-            fields_to_update = config_client.get_type('ns0:campaign')()
+            fields_to_update = config_client.get_type("ns0:campaign")()
             fields_to_update.profileName = new_profile
             fields_to_update.skillName = new_skill
             config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
             if newly_created_campaign_lists:
-                config_client.service.addListsToCampaign(campaignName=new_camp_name, lists=newly_created_campaign_lists)
+                config_client.service.addListsToCampaign(
+                    campaignName=new_camp_name,
+                    lists=newly_created_campaign_lists
+                )
 
         return {"message": f"Successfully created configuration for {payload.location}."}
 
