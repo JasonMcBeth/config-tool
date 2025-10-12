@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.0.6")
+app = FastAPI(title="Five9 Config Backend", version="1.0.8")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -89,25 +89,24 @@ async def create_configuration(payload: ConfigPayload):
             raise HTTPException(status_code=401, detail="Failed to authenticate with Five9 API.")
 
         # ==============================================================
-        # 🔁 CLONING LOGIC (Corrected loops)
+        # 🔁 CLONING LOGIC
         # ==============================================================
 
         # --- Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
-        skills_to_clone_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
-        if skills_to_clone_response and skills_to_clone_response.skills:
-            for skill in skills_to_clone_response.skills:
-                new_skill_name = skill.name.replace(default_location, sanitized_location_name)
-                config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
+        skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
+        skills_to_clone = skills_response.skills if skills_response and skills_response.skills else []
+        for skill in skills_to_clone:
+            new_skill_name = skill.name.replace(default_location, sanitized_location_name)
+            config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
 
-        # --- Users ---
-        print(f"Step 3: Searching for Users containing '{default_location}'...")
-        users_to_clone_response = admin_client.service.getUsersInfo(userNamePattern=search_pattern)
-        if users_to_clone_response and users_to_clone_response.users:
-            for user in users_to_clone_response.users:
-                new_user_name = user.userName.replace(default_location, sanitized_location_name)
-                # Note: Cloning a user requires more fields, this is a simplified example
-                # admin_client.service.cloneUser(userName=user.userName, newUserName=new_user_name)
+        # --- User Profiles (CORRECTED LOGIC) ---
+        print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
+        profiles_response = config_client.service.getUserProfilesInfo(userProfileNamePattern=search_pattern)
+        profiles_to_clone = profiles_response.userProfiles if profiles_response and profiles_response.userProfiles else []
+        for profile in profiles_to_clone:
+            new_profile_name = profile.name.replace(default_location, sanitized_location_name)
+            config_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
 
         # --- Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
@@ -122,23 +121,23 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
-        lists_to_clone_response = config_client.service.getListsInfo(listNamePattern=search_pattern)
+        lists_response = config_client.service.getListsInfo(listNamePattern=search_pattern)
+        lists_to_clone = lists_response.lists if lists_response and lists_response.lists else []
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
-        if lists_to_clone_response and lists_to_clone_response.lists:
-            for flist in lists_to_clone_response.lists:
-                new_list_name = flist.name.replace(default_location, sanitized_location_name)
-                config_client.service.cloneList(name=flist.name, newName=new_list_name)
-                if "Manual" not in new_list_name:
-                    newly_created_campaign_lists.append(new_list_name)
+        for flist in lists_to_clone:
+            new_list_name = flist.name.replace(default_location, sanitized_location_name)
+            config_client.service.cloneList(name=flist.name, newName=new_list_name)
+            if "Manual" not in new_list_name:
+                newly_created_campaign_lists.append(new_list_name)
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
-        cp_to_clone_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
-        if cp_to_clone_response and cp_to_clone_response.campaignProfiles:
-            for cp in cp_to_clone_response.campaignProfiles:
-                new_cp_name = cp.name.replace(default_location, sanitized_location_name)
-                config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
+        campaign_profiles_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
+        campaign_profiles_to_clone = campaign_profiles_response.campaignProfiles if campaign_profiles_response and campaign_profiles_response.campaignProfiles else []
+        for cp in campaign_profiles_to_clone:
+            new_cp_name = cp.name.replace(default_location, sanitized_location_name)
+            config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
 
         # --- Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
