@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.0.8")
+app = FastAPI(title="Five9 Config Backend", version="1.0.9")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -95,12 +95,13 @@ async def create_configuration(payload: ConfigPayload):
         # --- Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
-        skills_to_clone = skills_response.skills if skills_response and skills_response.skills else []
+        # CORRECTED: getSkillsInfo returns a list directly
+        skills_to_clone = skills_response if skills_response else []
         for skill in skills_to_clone:
             new_skill_name = skill.name.replace(default_location, sanitized_location_name)
             config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
 
-        # --- User Profiles (CORRECTED LOGIC) ---
+        # --- User Profiles ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
         profiles_response = config_client.service.getUserProfilesInfo(userProfileNamePattern=search_pattern)
         profiles_to_clone = profiles_response.userProfiles if profiles_response and profiles_response.userProfiles else []
