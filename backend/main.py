@@ -20,8 +20,7 @@ DEFAULT_LOCATION_MAP = {
     "PST": "Fullerton"
 }
 
-# ⚠️ If your Five9 account is on a specific region (us2, eu1, etc.),
-# update these WSDL URLs accordingly.
+# ⚠️ Update region (us2, eu1, etc.) if your Five9 instance uses a specific domain.
 ADMIN_WSDL = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
 CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 
@@ -29,10 +28,9 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.0.1")
+app = FastAPI(title="Five9 Config Backend", version="1.0.2")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
-
 origins = [
     frontend_origin,
     "https://five9-config-frontend.onrender.com",
@@ -49,7 +47,7 @@ app.add_middleware(
 )
 
 # ==============================================================
-# 📦 REQUEST MODEL
+# 📦 PAYLOAD MODEL
 # ==============================================================
 
 class ConfigPayload(BaseModel):
@@ -69,14 +67,14 @@ async def create_configuration(payload: ConfigPayload):
     print(f"--- Sanitized location name to: '{sanitized_location_name}' ---")
 
     try:
-        # 1️⃣ Determine default template by timezone
+        # 1️⃣ Determine template location
         default_location = DEFAULT_LOCATION_MAP.get(payload.timezone)
         if not default_location:
             raise HTTPException(status_code=400, detail=f"Invalid timezone: '{payload.timezone}'.")
 
         print(f"-> Using '{default_location}' as template search pattern.")
 
-        # 2️⃣ Initialize SOAP clients with authentication
+        # 2️⃣ Initialize SOAP clients
         session = requests.Session()
         session.auth = HTTPBasicAuth(payload.username, payload.password)
         transport = Transport(session=session, timeout=60)
@@ -94,11 +92,11 @@ async def create_configuration(payload: ConfigPayload):
         # 🔁 CLONING LOGIC
         # ==============================================================
 
+        # --- Step 2: Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         try:
             skills_to_clone = config_client.service.getSkillsInfo(skillNamePattern=default_location)
         except Exception as e:
-            print("Error fetching skills:")
             traceback.print_exc()
             raise HTTPException(status_code=502, detail=f"Error fetching skills: {e}")
 
@@ -110,23 +108,23 @@ async def create_configuration(payload: ConfigPayload):
             except Fault as f:
                 print(f"Skill clone failed: {f.message}")
 
-        # --- User Profiles ---
-        print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
+        # --- Step 3: Users (Fixed) ---
+        print(f"Step 3: Searching for Users containing '{default_location}'...")
         try:
-            profiles_to_clone = admin_client.service.getUserProfilesInfo(profileNamePattern=default_location)
+            users_to_clone = admin_client.service.getUsersInfo(userNamePattern=default_location)
         except Exception as e:
             traceback.print_exc()
-            raise HTTPException(status_code=502, detail=f"Error fetching user profiles: {e}")
+            raise HTTPException(status_code=502, detail=f"Error fetching users: {e}")
 
-        for profile in profiles_to_clone:
-            new_profile_name = profile.name.replace(default_location, sanitized_location_name)
-            print(f"  - Cloning '{profile.name}' -> '{new_profile_name}'")
+        for user in users_to_clone:
+            new_user_name = user.name.replace(default_location, sanitized_location_name)
+            print(f"  - Cloning '{user.name}' -> '{new_user_name}'")
             try:
-                admin_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
+                admin_client.service.cloneUser(name=user.name, newName=new_user_name)
             except Fault as f:
-                print(f"Profile clone failed: {f.message}")
+                print(f"User clone failed: {f.message}")
 
-        # --- Agent Groups ---
+        # --- Step 4: Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
         try:
             groups_to_clone = admin_client.service.getAgentGroups(groupNamePattern=default_location)
@@ -142,7 +140,7 @@ async def create_configuration(payload: ConfigPayload):
             except Fault as e:
                 print(f"    - WARNING: Could not create group '{new_group_name}'. {e.message}")
 
-        # --- Lists ---
+        # --- Step 5: Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
         lists_to_clone = config_client.service.getListsInfo(listNamePattern=default_location)
         newly_created_campaign_lists = []
@@ -158,7 +156,7 @@ async def create_configuration(payload: ConfigPayload):
             except Fault as f:
                 print(f"List clone failed: {f.message}")
 
-        # --- Campaign Profiles ---
+        # --- Step 6: Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         try:
             campaign_profiles_to_clone = config_client.service.getCampaignProfiles(profileNamePattern=default_location)
@@ -174,7 +172,7 @@ async def create_configuration(payload: ConfigPayload):
             except Fault as f:
                 print(f"Campaign profile clone failed: {f.message}")
 
-        # --- Campaigns ---
+        # --- Step 7: Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
         try:
             campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=default_location)
@@ -190,7 +188,7 @@ async def create_configuration(payload: ConfigPayload):
             except Fault as f:
                 print(f"Campaign clone failed: {f.message}")
 
-        # --- Optional CSV Lead Insert ---
+        # --- Step 8: Optional Lead Insert ---
         print(f"Step 8: Inserting lead from 'DNC Manual.csv'...")
         try:
             csv_path = os.path.join(os.path.dirname(__file__), "DNC Manual.csv")
@@ -204,7 +202,7 @@ async def create_configuration(payload: ConfigPayload):
                     list_add_records.fields = fields
                     list_add_records.records = record_to_add
                     admin_client.service.addRecordsToList(
-                        listName=f"{sanitized_location_name}_Manual_Outbound",
+                        listName=manual_outbound_list_name,
                         listAddRecords=list_add_records
                     )
                     print(f"-> Inserted record: {record_to_add[0]}")
@@ -214,7 +212,7 @@ async def create_configuration(payload: ConfigPayload):
             print("-> ERROR during lead insert:")
             traceback.print_exc()
 
-        # --- Re-link Campaigns ---
+        # --- Step 9: Re-link Campaigns ---
         print("Step 9: Re-linking campaigns...")
         for camp in campaigns_to_clone:
             original_camp_details = config_client.service.getCampaign(camp.name)
@@ -228,7 +226,6 @@ async def create_configuration(payload: ConfigPayload):
             if newly_created_campaign_lists:
                 config_client.service.addListsToCampaign(campaignName=new_camp_name, lists=newly_created_campaign_lists)
 
-        # ✅ Success
         return {"message": f"Successfully created configuration for {payload.location}."}
 
     except Fault as e:
