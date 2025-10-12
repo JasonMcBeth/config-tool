@@ -93,14 +93,14 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
-        skills_to_clone = config_client.service.getSkillsInfo(namePattern=default_location)
+        skills_to_clone = config_client.service.getSkillsInfo(skillNamePattern=default_location)
         for skill in skills_to_clone:
             new_skill_name = skill.name.replace(default_location, sanitized_location_name)
             config_client.service.cloneSkill(name=skill.name, newName=new_skill_name)
 
         # --- Users ---
         print(f"Step 3: Searching for Users containing '{default_location}'...")
-        users_to_clone = admin_client.service.getUsersInfo(namePattern=default_location)
+        users_to_clone = admin_client.service.getUsersInfo(userNamePattern=default_location)
         for user in users_to_clone:
             new_user_name = user.name.replace(default_location, sanitized_location_name)
             admin_client.service.cloneUser(name=user.name, newName=new_user_name)
@@ -117,7 +117,7 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
-        lists_to_clone = config_client.service.getListsInfo(namePattern=default_location)
+        lists_to_clone = config_client.service.getListsInfo(listNamePattern=default_location)
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         for flist in lists_to_clone:
@@ -128,14 +128,14 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
-        campaign_profiles_to_clone = config_client.service.getCampaignProfiles(namePattern=default_location)
+        campaign_profiles_to_clone = config_client.service.getCampaignProfiles(campaignProfileNamePattern=default_location)
         for cp in campaign_profiles_to_clone:
             new_cp_name = cp.name.replace(default_location, sanitized_location_name)
             config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
 
         # --- Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
-        campaigns_to_clone = config_client.service.getCampaigns(namePattern=default_location)
+        campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=default_location)
         for camp in campaigns_to_clone:
             new_camp_name = camp.name.replace(default_location, sanitized_location_name)
             config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
