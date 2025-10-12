@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.1.2")
+app = FastAPI(title="Five9 Config Backend", version="1.2.1")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -95,22 +95,36 @@ async def create_configuration(payload: ConfigPayload):
         # --- Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
-        skills_to_clone = skills_response if skills_response else []
-        for skill in skills_to_clone:
-            # CORRECTED: The name is nested inside a 'skill' object
-            new_skill_name = skill.skill.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneSkill(name=skill.skill.name, newName=new_skill_name)
+        skills_to_process = skills_response if skills_response else []
+        for skill_info in skills_to_process:
+            try:
+                original_skill_name = skill_info.skill.name
+                print(f"  - Processing skill: {original_skill_name}")
 
-        # --- User Profiles (Temporarily Disabled) ---
+                # 1. Get the full skill object since there's no cloneSkill method
+                original_skill_object = config_client.service.getSkill(original_skill_name)
+
+                # 2. Modify the name on the object for the new skill
+                new_skill_name = original_skill_object.name.replace(default_location, sanitized_location_name)
+                original_skill_object.name = new_skill_name
+
+                # 3. Create the new skill using the modified object
+                config_client.service.createSkill(original_skill_object)
+                print(f"    -> Created new skill '{new_skill_name}'")
+
+            except Fault as e:
+                print(f"    -> FAILED to process skill '{original_skill_name}': {e.message}")
+            except Exception as e:
+                print(f"    -> FAILED with unexpected error: {e}")
+
+
+        # --- User Profiles ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
-        # TODO: Find the correct method name using the /api/wsdl?show=true endpoint
-        # The line below is incorrect and has been commented out.
-        # profiles_response = config_client.service.getUserProfilesInfo(userProfileNamePattern=search_pattern)
-        # profiles_to_clone = profiles_response.userProfiles if profiles_response and profiles_response.userProfiles else []
-        # for profile in profiles_to_clone:
-        #     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
-        #     config_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
-
+        profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePattern=search_pattern)
+        if profiles_to_clone:
+            for profile in profiles_to_clone:
+                new_profile_name = profile.name.replace(default_location, sanitized_location_name)
+                config_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
 
         # --- Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
