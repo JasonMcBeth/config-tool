@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.1.1-debug")
+app = FastAPI(title="Five9 Config Backend", version="1.1.2")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -92,34 +92,25 @@ async def create_configuration(payload: ConfigPayload):
         # 🔁 CLONING LOGIC
         # ==============================================================
 
-        # --- Skills (DEBUG MODE) ---
+        # --- Skills ---
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
         skills_to_clone = skills_response if skills_response else []
+        for skill in skills_to_clone:
+            # CORRECTED: The name is nested inside a 'skill' object
+            new_skill_name = skill.skill.name.replace(default_location, sanitized_location_name)
+            config_client.service.cloneSkill(name=skill.skill.name, newName=new_skill_name)
 
-        # --- TEMPORARY DEBUG CODE TO INSPECT THE OBJECT ---
-        if skills_to_clone:
-            print("--- 🕵️ DEBUG: Inspecting the first skill object ---")
-            first_skill = skills_to_clone[0]
-            print(first_skill)
-            print("--- End of object inspection ---")
-        else:
-            print("--- DEBUG: No skills found matching the pattern. ---")
-        # --- END OF TEMPORARY DEBUG CODE ---
-
-        # The original loop is temporarily disabled
-        # for skill in skills_to_clone:
-        #     new_skill_name = skill.skillName.replace(default_location, sanitized_location_name)
-        #     config_client.service.cloneSkill(name=skill.skillName, newName=new_skill_name)
-
-
-        # --- User Profiles ---
+        # --- User Profiles (Temporarily Disabled) ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
-        profiles_response = config_client.service.getUserProfilesInfo(userProfileNamePattern=search_pattern)
-        profiles_to_clone = profiles_response.userProfiles if profiles_response and profiles_response.userProfiles else []
-        for profile in profiles_to_clone:
-            new_profile_name = profile.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
+        # TODO: Find the correct method name using the /api/wsdl?show=true endpoint
+        # The line below is incorrect and has been commented out.
+        # profiles_response = config_client.service.getUserProfilesInfo(userProfileNamePattern=search_pattern)
+        # profiles_to_clone = profiles_response.userProfiles if profiles_response and profiles_response.userProfiles else []
+        # for profile in profiles_to_clone:
+        #     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
+        #     config_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
+
 
         # --- Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
