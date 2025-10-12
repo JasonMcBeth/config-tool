@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.0.4")
+app = FastAPI(title="Five9 Config Backend", version="1.0.5")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -67,12 +67,13 @@ async def create_configuration(payload: ConfigPayload):
     print(f"--- Sanitized location name to: '{sanitized_location_name}' ---")
 
     try:
-        # 1️⃣ Determine template and create wildcard search pattern
+        # 1️⃣ Determine template and create regex search pattern
         default_location = DEFAULT_LOCATION_MAP.get(payload.timezone)
         if not default_location:
             raise HTTPException(status_code=400, detail=f"Invalid timezone: '{payload.timezone}'.")
 
-        search_pattern = f"*{default_location}*"
+        # --- CORRECTED: Use valid regex for a 'contains' search ---
+        search_pattern = f".*{default_location}.*"
         print(f"-> Using '{search_pattern}' as template search pattern.")
 
         # 2️⃣ SOAP client setup
@@ -89,7 +90,7 @@ async def create_configuration(payload: ConfigPayload):
             raise HTTPException(status_code=401, detail="Failed to authenticate with Five9 API.")
 
         # ==============================================================
-        # 🔁 CLONING LOGIC (all search calls now use the wildcard pattern)
+        # 🔁 CLONING LOGIC (all search calls now use the regex pattern)
         # ==============================================================
 
         # --- Skills ---
