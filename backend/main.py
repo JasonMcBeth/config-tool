@@ -1,122 +1,120 @@
-"""
-Five9 WSDL Inspector
---------------------
-This script will connect to your Five9 instance and list ALL available methods
-from both AdminWebService and ConfigurationWebService WSDLs.
-
-Run this to see the exact API signatures before making any assumptions!
-"""
-
 import os
 import requests
 from requests.auth import HTTPBasicAuth
-from zeep import Client, Settings
-from zeep.transports import Transport
+from zeep import Client, Settings, Transport
+from zeep.exceptions import Fault
 
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel, Field
 
-FIVE9_USERNAME = os.getenv("FIVE9_USERNAME")
-FIVE9_PASSWORD = os.getenv("FIVE9_PASSWORD")
+# --- Configuration ---
+# Replace these with the EXACT names of your template objects in Five9.
+# This is the most important step for you to customize.
+TEMPLATE_SKILL = "TEMPLATE_IVR_Skill"
+TEMPLATE_USER_PROFILE = "TEMPLATE_Standard_Agent_Profile"
+TEMPLATE_LIST = "TEMPLATE_Master_List"
+TEMPLATE_CAMPAIGN_PROFILE = "TEMPLATE_Campaign_Profile"
+TEMPLATE_CAMPAIGN = "TEMPLATE_Outbound_Campaign"
 
-ADMIN_WSDL  = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
+# Five9 WSDL URLs
+ADMIN_WSDL = "https://api.five.com/wsadmin/v12/AdminWebService?wsdl"
 CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 
+# --- FastAPI Setup ---
+app = FastAPI()
 
-def inspect_wsdl(wsdl_url, service_name):
-    """Inspect a WSDL and print all available methods with their signatures."""
-    
-    print(f"\n{'='*80}")
-    print(f"{service_name}")
-    print(f"{'='*80}\n")
-    
+# Pydantic model to validate the incoming data from your web form
+class ConfigPayload(BaseModel):
+    username: str
+    password: str
+    location: str
+    timezone: str
+    ghlLocationId: str | None = Field(default=None)
+    ghlPipelineId: str | None = Field(default=None)
+
+# --- The API Endpoint ---
+@app.post("/api/configure")
+async def create_configuration(payload: ConfigPayload):
+    """
+    This endpoint automates the creation of Five9 objects in the correct order:
+    1. Skill -> 2. User Profile -> 3. List -> 4. Campaign Profile -> 5. Campaign
+    Finally, it links them all together.
+    """
     try:
+        # 1. Initialize Zeep SOAP Clients for both Config and Admin services
         session = requests.Session()
-        session.auth = HTTPBasicAuth(FIVE9_USERNAME, FIVE9_PASSWORD)
+        session.auth = HTTPBasicAuth(payload.username, payload.password)
         transport = Transport(session=session, timeout=60)
         settings = Settings(strict=False, xml_huge_tree=True)
         
-        client = Client(wsdl=wsdl_url, settings=settings, transport=transport)
+        config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
+        admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=transport)
         
-        # Print all service methods
-        print("AVAILABLE METHODS:")
-        print("-" * 80)
+        # --- Step 1: Create Skill ---
+        print(f"Cloning Skill for '{payload.location}'...")
+        new_skill_name = f"{payload.location} Skill"
+        config_client.service.cloneSkill(name=TEMPLATE_SKILL, newName=new_skill_name)
+        print(f"-> Created Skill: '{new_skill_name}'")
+
+        # --- Step 2: Create User Profile ---
+        print(f"Cloning User Profile for '{payload.location}'...")
+        new_user_profile_name = f"{payload.location} User Profile"
+        admin_client.service.cloneUserProfile(name=TEMPLATE_USER_PROFILE, newName=new_user_profile_name)
+        print(f"-> Created User Profile: '{new_user_profile_name}'")
+
+        # --- Step 3: Create List ---
+        print(f"Cloning List for '{payload.location}'...")
+        new_list_name = f"{payload.location} List"
+        config_client.service.cloneList(name=TEMPLATE_LIST, newName=new_list_name)
+        print(f"-> Created List: '{new_list_name}'")
+
+        # --- Step 4: Create Campaign Profile ---
+        print(f"Cloning Campaign Profile for '{payload.location}'...")
+        new_profile_name = f"{payload.location} Profile"
+        config_client.service.cloneCampaignProfile(name=TEMPLATE_CAMPAIGN_PROFILE, newName=new_profile_name)
+        print(f"-> Created Campaign Profile: '{new_profile_name}'")
+
+        # --- Step 5: Create Campaign ---
+        print(f"Cloning Campaign for '{payload.location}'...")
+        new_campaign_name = f"{payload.location} Campaign"
+        config_client.service.cloneCampaign(name=TEMPLATE_CAMPAIGN, newName=new_campaign_name)
+        print(f"-> Created Campaign: '{new_campaign_name}'")
         
-        for service in client.wsdl.services.values():
-            for port in service.ports.values():
-                operations = sorted(port.binding._operations.keys())
-                
-                for op_name in operations:
-                    operation = port.binding.get(op_name)
-                    
-                    # Get input parameters
-                    input_sig = operation.input.signature()
-                    
-                    print(f"\n{op_name}")
-                    print(f"  Input:  {input_sig}")
-                    
-                    # Get output type
-                    if operation.output.body:
-                        output_type = operation.output.body.type
-                        print(f"  Output: {output_type}")
+        # --- Step 6: Link Everything Together ---
+        print("Linking all created objects...")
         
-        print("\n" + "="*80)
-        print(f"Total methods in {service_name}: {len(operations)}")
-        print("="*80)
+        # Modify the campaign to link it to the new profile and skill
+        campaign_fields_to_update = config_client.get_type('ns0:campaign')()
+        campaign_fields_to_update.profileName = new_profile_name
+        campaign_fields_to_update.skillName = new_skill_name
+        config_client.service.modifyCampaign(name=new_campaign_name, properties=campaign_fields_to_update)
+        print(f"-> Linked Campaign to Profile and Skill.")
         
-        # Print all types for reference
-        print(f"\n\nAVAILABLE TYPES in {service_name}:")
-        print("-" * 80)
-        
-        type_names = sorted([t.name for t in client.wsdl.types.types if hasattr(t, 'name')])
-        for type_name in type_names:
-            print(f"  - {type_name}")
-        
-        return client
-        
+        # Assign the new list to the new campaign
+        config_client.service.addListsToCampaign(campaignName=new_campaign_name, lists=[new_list_name])
+        print(f"-> Assigned List to Campaign.")
+
+        # Assign dispositions from the template campaign
+        template_dispositions = config_client.service.getDispositionsForCampaign(TEMPLATE_CAMPAIGN)
+        if template_dispositions:
+            config_client.service.setDispositionsToCampaign(
+                campaignName=new_campaign_name,
+                dispositions=template_dispositions
+            )
+            print(f"-> Assigned {len(template_dispositions)} dispositions.")
+        else:
+            print("-> No dispositions found on template to assign.")
+            
+        # --- Final Success Response ---
+        return {
+            "message": f"Successfully created and linked configuration for {payload.location}."
+        }
+
+    except Fault as e:
+        # Handle specific Five9 API errors
+        print(f"ERROR: A Five9 API error occurred: {e.message}")
+        raise HTTPException(status_code=400, detail=f"Five9 API Error: {e.message}")
     except Exception as e:
-        print(f"ERROR inspecting {service_name}: {e}")
-        return None
-
-
-def search_methods(client, search_term):
-    """Search for methods containing a specific term."""
-    print(f"\n\nSearching for methods containing '{search_term}':")
-    print("-" * 80)
-    
-    for service in client.wsdl.services.values():
-        for port in service.ports.values():
-            operations = port.binding._operations.keys()
-            
-            matching = [op for op in operations if search_term.lower() in op.lower()]
-            
-            for op_name in sorted(matching):
-                operation = port.binding.get(op_name)
-                input_sig = operation.input.signature()
-                print(f"\n{op_name}({input_sig})")
-
-
-if __name__ == "__main__":
-    if not FIVE9_USERNAME or not FIVE9_PASSWORD:
-        print("ERROR: Set FIVE9_USERNAME and FIVE9_PASSWORD environment variables")
-        exit(1)
-    
-    print("Inspecting Five9 WSDL files...")
-    print("This may take a minute...\n")
-    
-    # Inspect Admin Web Service
-    admin_client = inspect_wsdl(ADMIN_WSDL, "AdminWebService")
-    
-    # Inspect Configuration Web Service  
-    config_client = inspect_wsdl(CONFIG_WSDL, "ConfigurationWebService")
-    
-    # Search for specific campaign-related methods
-    if config_client:
-        search_methods(config_client, "campaign")
-        search_methods(config_client, "profile")
-        search_methods(config_client, "disposition")
-    
-    if admin_client:
-        search_methods(admin_client, "skill")
-        search_methods(admin_client, "user")
-    
-    print("\n\n✓ Inspection complete!")
-    print("\nNow you know EXACTLY what methods are available!")
+        # Handle other errors (network, etc.)
+        print(f"ERROR: An unexpected error occurred: {e}")
+        raise HTTPException(status_code=500, detail=f"An internal server error occurred: {str(e)}")
