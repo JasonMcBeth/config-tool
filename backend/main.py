@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="5.0.0") # Definitive Fix Version
+app = FastAPI(title="Five9 Config Backend", version="5.1.0") # Final Client Isolation Fix
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -75,20 +75,27 @@ async def create_configuration(payload: ConfigPayload):
         search_pattern = f".*{default_location}.*"
         print(f"-> Using '{search_pattern}' as template search pattern.")
 
-        # 2️⃣ SOAP client setup
-        session = requests.Session()
-        session.auth = HTTPBasicAuth(payload.username, payload.password)
-        transport = Transport(session=session, timeout=60)
+        # 2️⃣ SOAP client setup (DEFINITIVE FIX: Isolate clients completely)
         settings = Settings(strict=False, xml_huge_tree=True)
-
         try:
-            # config_client handles Skills, Lists, Campaign Profiles
-            config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
-            # admin_client handles Users, Agent Groups, Campaigns
-            admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=transport)
-        except Exception:
+            # Create a completely separate session and transport for each client.
+            # This prevents any possibility of namespace conflicts between the two WSDLs.
+            
+            # Config Client Setup
+            config_session = requests.Session()
+            config_session.auth = HTTPBasicAuth(payload.username, payload.password)
+            config_transport = Transport(session=config_session, timeout=60)
+            config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=config_transport)
+
+            # Admin Client Setup
+            admin_session = requests.Session()
+            admin_session.auth = HTTPBasicAuth(payload.username, payload.password)
+            admin_transport = Transport(session=admin_session, timeout=60)
+            admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=admin_transport)
+
+        except Exception as e:
             traceback.print_exc()
-            raise HTTPException(status_code=401, detail="Failed to authenticate with Five9 API.")
+            raise HTTPException(status_code=401, detail=f"Failed to authenticate with Five9 API: {e}")
 
         # ==============================================================
         # 🔁 CLONING LOGIC
