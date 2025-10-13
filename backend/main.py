@@ -248,6 +248,8 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Re-link Campaigns (uses ADMIN for modify, CONFIG for list attach) ---
         print("Step 9: Re-linking campaigns to new profiles, skills, and lists...")
+        blended_skill_name = f"{sanitized_location_name}_Blended_Inbound_Outbound"
+        
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
                 try:
@@ -278,16 +280,33 @@ async def create_configuration(payload: ConfigPayload):
                             print(f"    -> Linked Skill: '{new_skill}'")
                         
                         if newly_created_campaign_lists:
-                            # FIX: Create listState objects instead of passing plain strings
-                            list_states = []
-                            for list_name in newly_created_campaign_lists:
-                                list_state_obj = admin_factory.listState(listName=list_name)
-                                list_states.append(list_state_obj)
-                            admin_client.service.addListsToCampaign(campaignName=new_camp_name, lists=list_states)
+                            config_client.service.addListsToCampaign(campaignName=new_camp_name, lists=newly_created_campaign_lists)
                             print(f"    -> Added {len(newly_created_campaign_lists)} lists.")
+                    
+                    # Assign Blended_Inbound_Outbound skill to ALL campaigns
+                    try:
+                        admin_client.service.addSkillsToCampaign(campaignName=new_camp_name, skills=[blended_skill_name])
+                        print(f"    -> Assigned '{blended_skill_name}' skill to campaign.")
+                    except Fault as skill_fault:
+                        if "already" in skill_fault.message.lower():
+                            print(f"    -> Skill '{blended_skill_name}' already assigned to campaign.")
+                        else:
+                            print(f"    -> WARNING: Could not assign skill '{blended_skill_name}': {skill_fault.message}")
                             
                 except Fault as e:
                     print(f"    -> FAILED to re-link campaign '{new_camp_name}': {e.message}")
+
+        # --- Assign Blended skill to User Profile ---
+        print(f"Step 10: Assigning '{blended_skill_name}' to User Profile...")
+        new_user_profile_name = f"{sanitized_location_name}_ISRs"
+        try:
+            admin_client.service.modifyUserProfileSkills(userProfileName=new_user_profile_name, skills=[blended_skill_name])
+            print(f"    -> Successfully assigned '{blended_skill_name}' to profile '{new_user_profile_name}'.")
+        except Fault as e:
+            if "already" in e.message.lower():
+                print(f"    -> Skill '{blended_skill_name}' already assigned to profile.")
+            else:
+                print(f"    -> WARNING: Could not assign skill to profile: {e.message}")
 
         return {"message": f"Successfully completed configuration for {payload.location}."}
 
