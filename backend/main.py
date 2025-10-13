@@ -449,14 +449,32 @@ async def create_configuration(payload: ConfigPayload):
                     first_record = next(reader, None)
                     
                     if first_record and "number1" in first_record:
-                        record_to_add = config_factory.record(fields=[first_record["number1"]])
-                        list_add_obj = config_factory.listAddRecords(
-                            fields=['number1'], 
-                            records=[record_to_add]
+                        # Use recordData type (not record) with fields parameter
+                        record_to_add = config_factory.recordData(fields=[first_record["number1"]])
+                        
+                        # Use addRecordToList method with proper parameters
+                        list_update_settings = config_factory.listUpdateSettings(
+                            fieldsMapping=[
+                                config_factory.fieldEntry(
+                                    columnNumber=1,
+                                    fieldName='number1',
+                                    key=True
+                                )
+                            ],
+                            separator=',',
+                            skipHeaderLine=False,
+                            cleanListBeforeUpdate=False,
+                            crmAddMode='ADD_NEW',
+                            crmUpdateMode='UPDATE_FIRST',
+                            listAddMode='ADD_FIRST',
+                            callNowMode='NONE'
                         )
-                        config_client.service.addRecordsToList(
-                            listName=manual_outbound_list_name, 
-                            listAddRecords=list_add_obj
+                        
+                        # Use addRecordToList (not addRecordsToList)
+                        result = config_client.service.addRecordToList(
+                            listName=manual_outbound_list_name,
+                            listUpdateSettings=list_update_settings,
+                            record=record_to_add
                         )
                         logger.info(f"  ✓ Inserted record: {first_record['number1']}")
                     else:
