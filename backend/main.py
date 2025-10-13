@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.2.1")
+app = FastAPI(title="Five9 Config Backend", version="1.3.0") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -93,41 +93,37 @@ async def create_configuration(payload: ConfigPayload):
         # ==============================================================
 
         # --- Skills ---
+        # FIX: Use the dedicated cloneSkill method to avoid unmarshalling errors.
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
-        skills_to_process = skills_response if skills_response else []
-        for skill_info in skills_to_process:
+        skills_to_clone = skills_response if skills_response else []
+        for skill_info in skills_to_clone:
             try:
                 original_skill_name = skill_info.skill.name
-                print(f"  - Processing skill: {original_skill_name}")
-
-                # 1. Get the full skill object since there's no cloneSkill method
-                original_skill_object = config_client.service.getSkill(original_skill_name)
-
-                # 2. Modify the name on the object for the new skill
-                new_skill_name = original_skill_object.name.replace(default_location, sanitized_location_name)
-                original_skill_object.name = new_skill_name
-
-                # 3. Create the new skill using the modified object
-                config_client.service.createSkill(original_skill_object)
-                print(f"    -> Created new skill '{new_skill_name}'")
-
+                new_skill_name = original_skill_name.replace(default_location, sanitized_location_name)
+                print(f"  - Cloning skill: '{original_skill_name}' to '{new_skill_name}'")
+                config_client.service.cloneSkill(name=original_skill_name, newName=new_skill_name)
+                print(f"    -> Cloned successfully.")
             except Fault as e:
-                print(f"    -> FAILED to process skill '{original_skill_name}': {e.message}")
+                print(f"    -> FAILED to clone skill '{original_skill_name}': {e.message}")
             except Exception as e:
                 print(f"    -> FAILED with unexpected error: {e}")
 
-
         # --- User Profiles ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
-        # --- THE CORRECTION IS HERE ---
-        # The keyword argument must be 'userProfileNamePatern' (with one 'r'),
-        # not 'userProfileNamePattern'. This matches the typo in the Five9 WSDL definition.
         profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePatern=search_pattern)
         if profiles_to_clone:
             for profile in profiles_to_clone:
-                new_profile_name = profile.name.replace(default_location, sanitized_location_name)
-                config_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
+                try:
+                    new_profile_name = profile.name.replace(default_location, sanitized_location_name)
+                    print(f"  - Cloning profile: '{profile.name}' to '{new_profile_name}'")
+                    # FIX: cloneUserProfile is part of the Admin service, not the Config service.
+                    admin_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
+                    print(f"    -> Cloned successfully.")
+                except Fault as e:
+                    print(f"    -> FAILED to clone profile '{profile.name}': {e.message}")
+                except Exception as e:
+                    print(f"    -> FAILED with unexpected error: {e}")
 
         # --- Agent Groups ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
@@ -136,9 +132,11 @@ async def create_configuration(payload: ConfigPayload):
             for group in groups_to_clone:
                 new_group_name = group.name.replace(default_location, sanitized_location_name)
                 try:
+                    print(f"  - Creating group: '{new_group_name}'")
                     admin_client.service.createAgentGroup(groupName=new_group_name)
+                    print(f"    -> Created successfully.")
                 except Fault as e:
-                    print(f"Group may already exist: {e.message}")
+                    print(f"    -> FAILED to create group (may already exist): {e.message}")
 
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
@@ -147,29 +145,44 @@ async def create_configuration(payload: ConfigPayload):
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         for flist in lists_to_clone:
-            new_list_name = flist.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneList(name=flist.name, newName=new_list_name)
-            if "Manual" not in new_list_name:
-                newly_created_campaign_lists.append(new_list_name)
+            try:
+                new_list_name = flist.name.replace(default_location, sanitized_location_name)
+                print(f"  - Cloning list: '{flist.name}' to '{new_list_name}'")
+                config_client.service.cloneList(name=flist.name, newName=new_list_name)
+                print(f"    -> Cloned successfully.")
+                if "Manual" not in new_list_name:
+                    newly_created_campaign_lists.append(new_list_name)
+            except Fault as e:
+                print(f"    -> FAILED to clone list '{flist.name}': {e.message}")
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         campaign_profiles_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
         campaign_profiles_to_clone = campaign_profiles_response.campaignProfiles if campaign_profiles_response and campaign_profiles_response.campaignProfiles else []
         for cp in campaign_profiles_to_clone:
-            new_cp_name = cp.name.replace(default_location, sanitized_location_name)
-            config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
+            try:
+                new_cp_name = cp.name.replace(default_location, sanitized_location_name)
+                print(f"  - Cloning campaign profile: '{cp.name}' to '{new_cp_name}'")
+                config_client.service.cloneCampaignProfile(name=cp.name, newName=new_cp_name)
+                print(f"    -> Cloned successfully.")
+            except Fault as e:
+                print(f"    -> FAILED to clone campaign profile '{cp.name}': {e.message}")
 
         # --- Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
         campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=search_pattern)
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
-                new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-                config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
+                try:
+                    new_camp_name = camp.name.replace(default_location, sanitized_location_name)
+                    print(f"  - Cloning campaign: '{camp.name}' to '{new_camp_name}'")
+                    config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
+                    print(f"    -> Cloned successfully.")
+                except Fault as e:
+                    print(f"    -> FAILED to clone campaign '{camp.name}': {e.message}")
 
         # --- Optional CSV Lead Insert ---
-        print(f"Step 8: Inserting lead from 'DNC Manual.csv'...")
+        print(f"Step 8: Inserting lead from 'DNC Manual.csv' into '{manual_outbound_list_name}'...")
         try:
             csv_path = os.path.join(os.path.dirname(__file__), "DNC Manual.csv")
             with open(csv_path, mode="r", encoding="utf-8") as csvfile:
@@ -189,24 +202,34 @@ async def create_configuration(payload: ConfigPayload):
         except FileNotFoundError:
             print("-> WARNING: 'DNC Manual.csv' not found. Skipping insert.")
         except Exception:
+            print("-> FAILED to insert lead from CSV.")
             traceback.print_exc()
 
         # --- Re-link Campaigns ---
-        print("Step 9: Re-linking campaigns...")
+        print("Step 9: Re-linking campaigns to new profiles and skills...")
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
-                original = config_client.service.getCampaign(camp.name)
-                new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-                new_profile = original.profileName.replace(default_location, sanitized_location_name)
-                new_skill = original.skillName.replace(default_location, sanitized_location_name)
-                fields_to_update = config_client.get_type("ns0:campaign")()
-                fields_to_update.profileName = new_profile
-                fields_to_update.skillName = new_skill
-                config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
-                if newly_created_campaign_lists:
-                    config_client.service.addListsToCampaign(
-                        campaignName=new_camp_name, lists=newly_created_campaign_lists
-                    )
+                try:
+                    original = config_client.service.getCampaign(camp.name)
+                    new_camp_name = camp.name.replace(default_location, sanitized_location_name)
+                    new_profile = original.profileName.replace(default_location, sanitized_location_name)
+                    new_skill = original.skillName.replace(default_location, sanitized_location_name)
+
+                    print(f"  - Modifying campaign '{new_camp_name}'")
+                    fields_to_update = config_client.get_type("ns0:campaign")()
+                    fields_to_update.profileName = new_profile
+                    fields_to_update.skillName = new_skill
+                    config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
+                    print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
+
+                    if newly_created_campaign_lists:
+                        config_client.service.addListsToCampaign(
+                            campaignName=new_camp_name, lists=newly_created_campaign_lists
+                        )
+                        print(f"    -> Added {len(newly_created_campaign_lists)} lists to campaign.")
+                except Fault as e:
+                    print(f"    -> FAILED to re-link campaign for original '{camp.name}': {e.message}")
+
 
         return {"message": f"Successfully created configuration for {payload.location}."}
 
@@ -269,3 +292,4 @@ def wsdl_debug(show: bool = Query(False, description="Set ?show=true to enable")
     except Exception as e:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"WSDL inspection failed: {e}")
+
