@@ -7,7 +7,7 @@ from zeep import Client, Settings, Transport
 from zeep.exceptions import Fault
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pantic import BaseModel
 
 # ==============================================================
 # 🔧 CONFIGURATION
@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.4.0") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="1.5.0") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -159,7 +159,9 @@ async def create_configuration(payload: ConfigPayload):
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
         lists_response = config_client.service.getListsInfo(listNamePattern=search_pattern)
-        lists_to_clone = lists_response.lists if lists_response and lists_response.lists else []
+        # FIX: The getListsInfo response is the list itself, not an object containing a '.lists' attribute.
+        # If the response is not None, we use it directly.
+        lists_to_clone = lists_response if lists_response else []
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         for flist in lists_to_clone:
