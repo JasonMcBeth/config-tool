@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="2.4.0") # Final version
+app = FastAPI(title="Five9 Config Backend", version="2.5.0") # Final version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -97,6 +97,7 @@ async def create_configuration(payload: ConfigPayload):
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
         skills_to_clone = skills_response if skills_response else []
         for skill_info in skills_to_clone:
+            new_skill_name = ""
             try:
                 original_skill_name = skill_info.skill.name
                 new_skill_name = original_skill_name.replace(default_location, sanitized_location_name)
@@ -128,6 +129,7 @@ async def create_configuration(payload: ConfigPayload):
         profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePatern=search_pattern)
         if profiles_to_clone:
             for profile in profiles_to_clone:
+                new_profile_name = ""
                 try:
                     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
                     print(f"  - Manually cloning profile: '{profile.name}' to '{new_profile_name}'")
@@ -154,8 +156,9 @@ async def create_configuration(payload: ConfigPayload):
         groups_to_clone = admin_client.service.getAgentGroups(groupNamePattern=search_pattern)
         if groups_to_clone:
             for group in groups_to_clone:
-                new_group_name = group.name.replace(default_location, sanitized_location_name)
+                new_group_name = ""
                 try:
+                    new_group_name = group.name.replace(default_location, sanitized_location_name)
                     print(f"  - Creating group: '{new_group_name}'")
                     agent_group_type = admin_client.get_type('ns0:agentGroup')
                     new_agent_group = agent_group_type(name=new_group_name)
@@ -174,16 +177,15 @@ async def create_configuration(payload: ConfigPayload):
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         for flist in lists_to_clone:
+            new_list_name = ""
             try:
                 original_list_name = flist.name
                 new_list_name = original_list_name.replace(default_location, sanitized_location_name)
-                print(f"  - Manually creating list (simple clone): '{original_list_name}' to '{new_list_name}'")
+                print(f"  - Manually creating list: '{original_list_name}' to '{new_list_name}'")
 
+                # FINAL FIX: Object creation MUST use the config_client
                 list_type = config_client.get_type('ns0:list')
-                new_list_obj = list_type(
-                    name=new_list_name,
-                    description=flist.description,
-                )
+                new_list_obj = list_type(name=new_list_name, description=flist.description)
                 config_client.service.createList(list=new_list_obj)
 
                 print(f"    -> Created successfully.")
@@ -197,21 +199,19 @@ async def create_configuration(payload: ConfigPayload):
             except Exception as e:
                  print(f"    -> FAILED with unexpected error on list '{original_list_name}': {e}")
 
-
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         campaign_profiles_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
         campaign_profiles_to_clone = campaign_profiles_response if campaign_profiles_response else []
         for cp in campaign_profiles_to_clone:
+            new_cp_name = ""
             try:
                 new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating campaign profile: '{cp.name}' to '{new_cp_name}'")
                 
+                # FINAL FIX: Object creation MUST use the config_client
                 cp_type = config_client.get_type('ns0:campaignProfile')
-                new_cp_obj = cp_type(
-                    name=new_cp_name,
-                    description=cp.description
-                )
+                new_cp_obj = cp_type(name=new_cp_name, description=cp.description)
                 config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
 
                 print(f"    -> Created successfully.")
@@ -228,6 +228,7 @@ async def create_configuration(payload: ConfigPayload):
         campaigns_to_clone = config_client.service.getCampaigns(campaignNamePattern=search_pattern)
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
+                new_camp_name = ""
                 try:
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Manually cloning campaign: '{camp.name}' to '{new_camp_name}' of type '{camp.type}'")
@@ -257,7 +258,6 @@ async def create_configuration(payload: ConfigPayload):
                 except Exception as e:
                     print(f"    -> FAILED with unexpected error on campaign '{camp.name}': {e}")
 
-
         # --- Optional CSV Lead Insert ---
         print(f"Step 8: Inserting lead from 'DNC Manual.csv' into '{manual_outbound_list_name}'...")
         try:
@@ -266,16 +266,21 @@ async def create_configuration(payload: ConfigPayload):
                 reader = csv.DictReader(csvfile)
                 first_record = next(reader, None)
                 if first_record and "number" in first_record:
-                    record_to_add = [{"number": first_record["number"]}]
-                    fields = ["number"]
-                    list_add_records = admin_client.get_type("ns0:listAddRecords")()
-                    list_add_records.fields = fields
-                    list_add_records.records = record_to_add
+                    # This operation is correctly on the admin_client
+                    list_add_type = admin_client.get_type('ns0:listAddRecords')
+                    record_type = admin_client.get_type('ns0:record')
+                    
+                    record_to_add = record_type(fields=[first_record["number"]])
+                    list_add_obj = list_add_type(
+                        fields=['number1'],
+                        records=[record_to_add]
+                    )
+
                     admin_client.service.addRecordsToList(
                         listName=manual_outbound_list_name,
-                        listAddRecords=list_add_records
+                        listAddRecords=list_add_obj
                     )
-                    print(f"-> Inserted record: {record_to_add[0]}")
+                    print(f"-> Inserted record with number: {first_record['number']}")
         except FileNotFoundError:
             print("-> WARNING: 'DNC Manual.csv' not found. Skipping insert.")
         except Exception as e:
@@ -287,6 +292,8 @@ async def create_configuration(payload: ConfigPayload):
             for camp in campaigns_to_clone:
                 try:
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
+                    print(f"  - Modifying campaign '{new_camp_name}'")
+
                     new_profile = ""
                     if hasattr(camp, 'profileName') and camp.profileName:
                         new_profile = camp.profileName.replace(default_location, sanitized_location_name)
@@ -294,41 +301,39 @@ async def create_configuration(payload: ConfigPayload):
                     new_skill = ""
                     if hasattr(camp, 'skillName') and camp.skillName:
                         new_skill = camp.skillName.replace(default_location, sanitized_location_name)
-
-                    print(f"  - Modifying campaign '{new_camp_name}'")
                     
-                    # FINAL FIX 2: Correctly construct modify requests
                     if camp.type == 'INBOUND':
+                        campaign_to_modify = admin_client.service.getInboundCampaign(new_camp_name)
                         if new_profile:
-                            type_to_modify = admin_client.get_type("ns0:inboundCampaign")
-                            fields_to_update = type_to_modify(profileName=new_profile)
-                            fields_to_update.name = new_camp_name
-                            admin_client.service.modifyInboundCampaign(campaign=fields_to_update)
-                            print(f"    -> Set Profile: '{new_profile}'")
+                            campaign_to_modify.profileName = new_profile
+                        admin_client.service.modifyInboundCampaign(campaign=campaign_to_modify)
+                        print(f"    -> Updated Inbound Campaign.")
                     
                     elif camp.type in ['OUTBOUND', 'AUTODIAL']:
+                        if camp.type == 'OUTBOUND':
+                            campaign_to_modify = admin_client.service.getOutboundCampaign(new_camp_name)
+                        else: # AUTODIAL
+                            campaign_to_modify = admin_client.service.getAutodialCampaign(new_camp_name)
+
                         if new_profile:
-                            if camp.type == 'OUTBOUND':
-                                type_to_modify = admin_client.get_type("ns0:outboundCampaign")
-                                fields_to_update = type_to_modify(profileName=new_profile)
-                                fields_to_update.name = new_camp_name
-                                admin_client.service.modifyOutboundCampaign(campaign=fields_to_update)
-                            else: # AUTODIAL
-                                type_to_modify = admin_client.get_type("ns0:autodialCampaign")
-                                fields_to_update = type_to_modify(profileName=new_profile)
-                                fields_to_update.name = new_camp_name
-                                admin_client.service.modifyAutodialCampaign(campaign=fields_to_update)
-                            print(f"    -> Set Profile: '{new_profile}'")
+                            campaign_to_modify.profileName = new_profile
+                        
+                        if camp.type == 'OUTBOUND':
+                            admin_client.service.modifyOutboundCampaign(campaign=campaign_to_modify)
+                        else: # AUTODIAL
+                            admin_client.service.modifyAutodialCampaign(campaign=campaign_to_modify)
+                        print(f"    -> Updated Profile for {camp.type} Campaign.")
 
                         if new_skill:
                             admin_client.service.addSkillsToCampaign(campaignName=new_camp_name, skills=[new_skill])
-                            print(f"    -> Set Skill: '{new_skill}'")
+                            print(f"    -> Linked Skill: '{new_skill}'")
 
                     if newly_created_campaign_lists and camp.type != 'INBOUND':
                         config_client.service.addListsToCampaign(
                             campaignName=new_camp_name, lists=newly_created_campaign_lists
                         )
                         print(f"    -> Added {len(newly_created_campaign_lists)} lists to campaign.")
+
                 except Fault as e:
                     print(f"    -> FAILED to re-link campaign for original '{camp.name}': {e.message}")
                 except Exception as e:
@@ -353,47 +358,4 @@ async def create_configuration(payload: ConfigPayload):
 @app.get("/")
 def health_check():
     return {"status": "ok", "message": "Five9 Config Backend is running."}
-
-# ==============================================================
-# 🧰 DEBUG ROUTE — List available WSDL operations
-# ==============================================================
-
-@app.get("/api/wsdl")
-def wsdl_debug(show: bool = Query(False, description="Set ?show=true to enable")):
-    """Print or return the available SOAP operations for debug purposes."""
-    if not show and os.getenv("DEBUG", "false").lower() != "true":
-        raise HTTPException(status_code=403, detail="Debug access disabled.")
-
-    try:
-        session = requests.Session()
-        # You can set test credentials via env vars for this route
-        user = os.getenv("FIVE9_USERNAME", "")
-        pwd = os.getenv("FIVE9_PASSWORD", "")
-        if user and pwd:
-            session.auth = HTTPBasicAuth(user, pwd)
-        transport = Transport(session=session, timeout=30)
-        settings = Settings(strict=False, xml_huge_tree=True)
-
-        admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=transport)
-        config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=transport)
-
-        admin_ops = sorted(list(admin_client.wsdl.services[0].ports[0].binding._operations.keys()))
-        config_ops = sorted(list(config_client.wsdl.services[0].ports[0].binding._operations.keys()))
-
-        print("🧩 AdminWebService Operations:")
-        for op in admin_ops:
-            print("  -", op)
-        print("\n🧩 ConfigurationWebService Operations:")
-        for op in config_ops:
-            print("  -", op)
-
-        return {
-            "admin_operations": admin_ops,
-            "config_operations": config_ops,
-            "total": len(admin_ops) + len(config_ops)
-        }
-
-    except Exception as e:
-        traceback.print_exc()
-        raise HTTPException(status_code=500, detail=f"WSDL inspection failed: {e}")
 
