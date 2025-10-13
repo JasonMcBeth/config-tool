@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="6.1.0")
+app = FastAPI(title="Five9 Config Backend", version="6.2.0")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -124,6 +124,16 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- User Profiles (uses ADMIN client) ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
+        
+        # TEMPORARY DEBUG: Print type signatures
+        print("DEBUG: Inspecting WSDL types...")
+        try:
+            print(f"crmFieldCriterion type: {admin_factory.crmFieldCriterion}")
+            print(f"crmLookupCriteria type: {admin_factory.crmLookupCriteria}")
+            print(f"userProfile type: {admin_factory.userProfile}")
+        except Exception as debug_err:
+            print(f"Could not inspect types: {debug_err}")
+        
         profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePatern=search_pattern)
         if profiles_to_clone:
             for profile in profiles_to_clone:
@@ -132,6 +142,10 @@ async def create_configuration(payload: ConfigPayload):
                     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
                     print(f"  - Cloning profile: '{profile.name}' to '{new_profile_name}'")
                     original_profile = admin_client.service.getUserProfile(profile.name)
+                    
+                    # DEBUG: Print what the original profile actually has
+                    print(f"DEBUG: Original profile attributes: {dir(original_profile)}")
+                    
                     new_profile_obj = admin_factory.userProfile(
                         name=new_profile_name,
                         description=original_profile.description,
@@ -140,46 +154,22 @@ async def create_configuration(payload: ConfigPayload):
                     admin_client.service.createUserProfile(userProfile=new_profile_obj)
                     print(f"    -> Cloned successfully.")
                     
-                    # Enable field restrictions and copy data fields
-                    try:
-                        if hasattr(original_profile, 'crmViewOnlyFields') and original_profile.crmViewOnlyFields:
-                            print(f"    -> Copying CRM field restrictions...")
-                            admin_client.service.modifyUserProfile(userProfile=new_profile_obj)
-                            admin_client.service.modifyUserProfileUserList(
-                                userProfileName=new_profile_name,
-                                crmViewOnlyFields=original_profile.crmViewOnlyFields
-                            )
-                            print(f"    -> Field restrictions applied.")
-                    except Exception as field_error:
-                        print(f"    -> WARNING: Could not copy field restrictions: {field_error}")
-                    
-                    # Enable "Users can perform Lookup" and add ghlLocationId condition
-                    try:
-                        print(f"    -> Enabling Contact Record Lookup with ghlLocationId condition...")
-                        # Create the lookup criteria with ghlLocationId condition
-                        lookup_criterion = admin_factory.crmFieldCriterion(
-                            fieldName='ghlLocationId',
-                            operator='EQUAL_TO',
-                            value=payload.ghlLocationId
-                        )
-                        lookup_criteria = admin_factory.crmLookupCriteria(
-                            criteria=[lookup_criterion]
-                        )
-                        
-                        # Modify the profile to enable lookup with the criteria
-                        profile_to_modify = admin_client.service.getUserProfile(new_profile_name)
-                        profile_to_modify.allowCrmLookup = True
-                        profile_to_modify.crmLookupCriteria = lookup_criteria
-                        admin_client.service.modifyUserProfile(userProfile=profile_to_modify)
-                        print(f"    -> Lookup enabled with condition: (ghlLocationId = {payload.ghlLocationId})")
-                    except Exception as lookup_error:
-                        print(f"    -> WARNING: Could not enable lookup: {lookup_error}")
-                        
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> SKIPPED: Profile '{new_profile_name}' already exists.")
+                        # Still need to fetch the profile for modifications below
+                        try:
+                            original_profile = admin_client.service.getUserProfile(profile.name)
+                            print(f"DEBUG: Existing profile attributes: {dir(original_profile)}")
+                        except:
+                            continue
                     else:
                         print(f"    -> FAILED to clone profile '{profile.name}': {e.message}")
+                        continue
+                
+                # SKIP field restrictions and lookup for now until we know the correct structure
+                print(f"    -> Skipping field restrictions and lookup (debugging structure first)")
+
 
         # --- Agent Groups (uses ADMIN client) ---
         print(f"Step 4: Searching for Agent Groups containing '{default_location}'...")
