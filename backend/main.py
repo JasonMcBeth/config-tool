@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.9.1") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="2.0.0") # Final version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -269,8 +269,6 @@ async def create_configuration(payload: ConfigPayload):
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
                 try:
-                    # FIX: 'getCampaign' is unavailable. The 'camp' object from the earlier
-                    # 'getCampaigns' call already contains the necessary info.
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
                     
                     new_profile = ""
@@ -284,13 +282,20 @@ async def create_configuration(payload: ConfigPayload):
                     print(f"  - Modifying campaign '{new_camp_name}'")
                     
                     if new_profile or new_skill:
-                        fields_to_update = config_client.get_type("ns0:campaign")()
-                        if new_profile:
-                            fields_to_update.profileName = new_profile
-                        if new_skill:
-                            fields_to_update.skillName = new_skill
+                        # FIX: Use type-specific modify methods on the admin_client
+                        if camp.type == 'INBOUND':
+                            type_to_modify = admin_client.get_type("ns0:inboundCampaign")
+                            fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
+                            admin_client.service.modifyInboundCampaign(name=new_camp_name, campaign=fields_to_update)
+                        elif camp.type == 'OUTBOUND':
+                            type_to_modify = admin_client.get_type("ns0:outboundCampaign")
+                            fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
+                            admin_client.service.modifyOutboundCampaign(name=new_camp_name, campaign=fields_to_update)
+                        elif camp.type == 'AUTODIAL':
+                            type_to_modify = admin_client.get_type("ns0:autodialCampaign")
+                            fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
+                            admin_client.service.modifyAutodialCampaign(name=new_camp_name, campaign=fields_to_update)
                         
-                        config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
                         print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
                     else:
                         print(f"    -> No profile or skill found on original campaign to link.")
