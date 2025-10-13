@@ -27,7 +27,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="6.6.0")
+app = FastAPI(title="Five9 Config Backend", version="6.7.0")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -54,8 +54,9 @@ class ConfigPayload(BaseModel):
     password: str
     location: str
     timezone: str
+    ghlPipelineId: str = ""   # 👈 dynamic override for ghlPipelineId
     ghlLocationId: str = ""
-    force_update: bool = False  # 👈 NEW FLAG
+    force_update: bool = False
 
 # ==============================================================
 # 🧠 MAIN ENDPOINT
@@ -67,6 +68,10 @@ async def create_configuration(payload: ConfigPayload):
     sanitized_location_name = payload.location.replace(' ', '_')
     print(f"--- Sanitized location name to: '{sanitized_location_name}' ---")
     print(f"--- Force update mode: {payload.force_update} ---")
+    if payload.ghlPipelineId:
+        print(f"--- ghlPipelineId override provided: {payload.ghlPipelineId} ---")
+    else:
+        print(f"⚠️ WARNING: No ghlPipelineId provided; filters will retain template value.")
 
     try:
         default_location = DEFAULT_LOCATION_MAP.get(payload.timezone)
@@ -205,13 +210,13 @@ async def create_configuration(payload: ConfigPayload):
                             print("    -> No filters found on source profile.")
                             continue
 
-                        print(f"    -> DEBUG: Grouping: {vars(original_filter.grouping)}")
+                        # Grouping
                         grouping_kwargs = {"type": original_filter.grouping.type}
                         if hasattr(original_filter.grouping, "expression"):
                             grouping_kwargs["expression"] = original_filter.grouping.expression
                         grouping_obj = config_factory.crmCriteriaGrouping(**grouping_kwargs)
 
-                        # --- Build criteria
+                        # Criteria (with dynamic ghlPipelineId override)
                         add_criteria = []
                         for crit in getattr(original_filter, "crmCriteria", []):
                             crit_kwargs = {
@@ -220,10 +225,16 @@ async def create_configuration(payload: ConfigPayload):
                             }
                             if hasattr(crit, "rightValue"):
                                 crit_kwargs["rightValue"] = crit.rightValue
+
+                            if crit.leftValue == "ghlPipelineId" and payload.ghlPipelineId:
+                                print(f"      -> Overriding ghlPipelineId from template ({crit_kwargs.get('rightValue')}) → {payload.ghlPipelineId}")
+                                crit_kwargs["rightValue"] = payload.ghlPipelineId
+
                             crit_obj = config_factory.campaignFilterCriterion(**crit_kwargs)
                             add_criteria.append(crit_obj)
-                            print(f"      -> Criterion: {crit.leftValue} {crit.compareOperator} {getattr(crit, 'rightValue', '')}")
+                            print(f"      -> Criterion: {crit.leftValue} {crit.compareOperator} {crit_kwargs.get('rightValue', '')}")
 
+                        # Order-by fields
                         order_by_fields = []
                         for ob in getattr(original_filter, "orderByFields", []):
                             order_obj = config_factory.orderByField(
@@ -233,7 +244,7 @@ async def create_configuration(payload: ConfigPayload):
                             )
                             order_by_fields.append(order_obj)
 
-                        # --- Duplicate prevention or force update
+                        # Duplicate prevention or force update
                         dest_filter = None
                         try:
                             dest_filter = config_client.service.getCampaignProfileFilter(new_cp_name)
@@ -243,7 +254,6 @@ async def create_configuration(payload: ConfigPayload):
                         if payload.force_update:
                             print(f"    -> Force updating filters for '{new_cp_name}'...")
                             if dest_filter and getattr(dest_filter, "crmCriteria", []):
-                                # Remove all existing criteria before re-adding
                                 config_client.service.modifyCampaignProfileCrmCriteria(
                                     profileName=new_cp_name,
                                     grouping=grouping_obj,
@@ -251,7 +261,6 @@ async def create_configuration(payload: ConfigPayload):
                                     removeCriteria=dest_filter.crmCriteria
                                 )
                         else:
-                            # Skip duplicates
                             existing = set()
                             if dest_filter and getattr(dest_filter, "crmCriteria", []):
                                 for ec in dest_filter.crmCriteria:
@@ -261,7 +270,7 @@ async def create_configuration(payload: ConfigPayload):
                                 if (crit.leftValue, crit.compareOperator, getattr(crit, "rightValue", None)) not in existing
                             ]
 
-                        # --- Apply updates
+                        # Apply updates
                         if add_criteria:
                             config_client.service.modifyCampaignProfileCrmCriteria(
                                 profileName=new_cp_name,
