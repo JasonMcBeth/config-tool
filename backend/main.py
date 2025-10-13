@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.3.0") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="1.4.0") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -93,7 +93,6 @@ async def create_configuration(payload: ConfigPayload):
         # ==============================================================
 
         # --- Skills ---
-        # FIX: Use the dedicated cloneSkill method to avoid unmarshalling errors.
         print(f"Step 2: Searching for Skills containing '{default_location}'...")
         skills_response = config_client.service.getSkillsInfo(skillNamePattern=search_pattern)
         skills_to_clone = skills_response if skills_response else []
@@ -101,8 +100,16 @@ async def create_configuration(payload: ConfigPayload):
             try:
                 original_skill_name = skill_info.skill.name
                 new_skill_name = original_skill_name.replace(default_location, sanitized_location_name)
-                print(f"  - Cloning skill: '{original_skill_name}' to '{new_skill_name}'")
-                config_client.service.cloneSkill(name=original_skill_name, newName=new_skill_name)
+                print(f"  - Manually cloning skill: '{original_skill_name}' to '{new_skill_name}'")
+
+                # FIX: Implement manual clone for skills since 'cloneSkill' operation is not available.
+                original_skill = config_client.service.getSkill(original_skill_name)
+                skill_type = config_client.get_type('ns0:skill')
+                new_skill_obj = skill_type(
+                    name=new_skill_name,
+                    description=original_skill.description
+                )
+                config_client.service.createSkill(skill=new_skill_obj)
                 print(f"    -> Cloned successfully.")
             except Fault as e:
                 print(f"    -> FAILED to clone skill '{original_skill_name}': {e.message}")
@@ -116,9 +123,17 @@ async def create_configuration(payload: ConfigPayload):
             for profile in profiles_to_clone:
                 try:
                     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
-                    print(f"  - Cloning profile: '{profile.name}' to '{new_profile_name}'")
-                    # FIX: cloneUserProfile is part of the Admin service, not the Config service.
-                    admin_client.service.cloneUserProfile(name=profile.name, newName=new_profile_name)
+                    print(f"  - Manually cloning profile: '{profile.name}' to '{new_profile_name}'")
+                    
+                    # FIX: Implement manual clone for user profiles since 'cloneUserProfile' is unavailable.
+                    original_profile = admin_client.service.getUserProfile(profile.name)
+                    profile_type = admin_client.get_type('ns0:userProfile')
+                    new_profile_obj = profile_type(
+                        name=new_profile_name,
+                        description=original_profile.description,
+                        roles=original_profile.roles
+                    )
+                    admin_client.service.createUserProfile(userProfile=new_profile_obj)
                     print(f"    -> Cloned successfully.")
                 except Fault as e:
                     print(f"    -> FAILED to clone profile '{profile.name}': {e.message}")
@@ -133,7 +148,10 @@ async def create_configuration(payload: ConfigPayload):
                 new_group_name = group.name.replace(default_location, sanitized_location_name)
                 try:
                     print(f"  - Creating group: '{new_group_name}'")
-                    admin_client.service.createAgentGroup(groupName=new_group_name)
+                    # FIX: createAgentGroup expects a complex 'agentGroup' object, not just a string name.
+                    agent_group_type = admin_client.get_type('ns0:agentGroup')
+                    new_agent_group = agent_group_type(name=new_group_name)
+                    admin_client.service.createAgentGroup(group=new_agent_group)
                     print(f"    -> Created successfully.")
                 except Fault as e:
                     print(f"    -> FAILED to create group (may already exist): {e.message}")
