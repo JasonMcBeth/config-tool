@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="5.1.0") # Final Client Isolation Fix
+app = FastAPI(title="Five9 Config Backend", version="6.0.0") # Definitive Type Factory Fix
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -75,23 +75,22 @@ async def create_configuration(payload: ConfigPayload):
         search_pattern = f".*{default_location}.*"
         print(f"-> Using '{search_pattern}' as template search pattern.")
 
-        # 2️⃣ SOAP client setup (DEFINITIVE FIX: Isolate clients completely)
+        # 2️⃣ SOAP client setup with complete isolation
         settings = Settings(strict=False, xml_huge_tree=True)
         try:
-            # Create a completely separate session and transport for each client.
-            # This prevents any possibility of namespace conflicts between the two WSDLs.
-            
-            # Config Client Setup
             config_session = requests.Session()
             config_session.auth = HTTPBasicAuth(payload.username, payload.password)
             config_transport = Transport(session=config_session, timeout=60)
             config_client = Client(wsdl=CONFIG_WSDL, settings=settings, transport=config_transport)
 
-            # Admin Client Setup
             admin_session = requests.Session()
             admin_session.auth = HTTPBasicAuth(payload.username, payload.password)
             admin_transport = Transport(session=admin_session, timeout=60)
             admin_client = Client(wsdl=ADMIN_WSDL, settings=settings, transport=admin_transport)
+
+            # DEFINITIVE FIX: Create explicit type factories to prevent namespace conflicts
+            config_factory = config_client.type_factory('ns0')
+            admin_factory = admin_client.type_factory('ns0')
 
         except Exception as e:
             traceback.print_exc()
@@ -111,14 +110,9 @@ async def create_configuration(payload: ConfigPayload):
                 original_skill_name = skill_info.skill.name
                 new_skill_name = original_skill_name.replace(default_location, sanitized_location_name)
                 print(f"  - Cloning skill: '{original_skill_name}' to '{new_skill_name}'")
-
                 original_skill = config_client.service.getSkill(original_skill_name)
-                skill_type = config_client.get_type('ns0:skill')
-                new_skill_obj = skill_type(name=new_skill_name, description=original_skill.description)
-                
-                skill_info_type = config_client.get_type('ns0:skillInfo')
-                new_skill_info_obj = skill_info_type(skill=new_skill_obj)
-                
+                new_skill_obj = config_factory.skill(name=new_skill_name, description=original_skill.description)
+                new_skill_info_obj = config_factory.skillInfo(skill=new_skill_obj)
                 config_client.service.createSkill(skillInfo=new_skill_info_obj)
                 print(f"    -> Cloned successfully.")
             except Fault as e:
@@ -136,10 +130,8 @@ async def create_configuration(payload: ConfigPayload):
                 try:
                     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
                     print(f"  - Cloning profile: '{profile.name}' to '{new_profile_name}'")
-                    
                     original_profile = admin_client.service.getUserProfile(profile.name)
-                    profile_type = admin_client.get_type('ns0:userProfile')
-                    new_profile_obj = profile_type(
+                    new_profile_obj = admin_factory.userProfile(
                         name=new_profile_name,
                         description=original_profile.description,
                         roles=original_profile.roles
@@ -161,8 +153,7 @@ async def create_configuration(payload: ConfigPayload):
                 try:
                     new_group_name = group.name.replace(default_location, sanitized_location_name)
                     print(f"  - Creating group: '{new_group_name}'")
-                    agent_group_type = admin_client.get_type('ns0:agentGroup')
-                    new_agent_group = agent_group_type(name=new_group_name)
+                    new_agent_group = admin_factory.agentGroup(name=new_group_name)
                     admin_client.service.createAgentGroup(group=new_agent_group)
                     print(f"    -> Created successfully.")
                 except Fault as e:
@@ -181,8 +172,7 @@ async def create_configuration(payload: ConfigPayload):
         for list_name in list_names_to_create:
             try:
                 print(f"  - Creating list: '{list_name}'")
-                list_type = config_client.get_type('ns0:list')
-                new_list_obj = list_type(name=list_name, description=f"List for {payload.location}.")
+                new_list_obj = config_factory.list(name=list_name, description=f"List for {payload.location}.")
                 config_client.service.createList(list=new_list_obj)
                 print(f"    -> Created successfully.")
             except Fault as e:
@@ -201,8 +191,7 @@ async def create_configuration(payload: ConfigPayload):
                 try:
                     new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Creating campaign profile: '{cp.name}' to '{new_cp_name}'")
-                    cp_type = config_client.get_type('ns0:campaignProfile')
-                    new_cp_obj = cp_type(name=new_cp_name, description=cp.description)
+                    new_cp_obj = config_factory.campaignProfile(name=new_cp_name, description=cp.description)
                     config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
                     print(f"    -> Created successfully.")
                 except Fault as e:
@@ -220,7 +209,6 @@ async def create_configuration(payload: ConfigPayload):
                 try:
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Cloning campaign: '{camp.name}' to '{new_camp_name}'")
-
                     if camp.type == 'INBOUND':
                         original_campaign = admin_client.service.getInboundCampaign(camp.name)
                         original_campaign.name = new_camp_name
@@ -233,7 +221,6 @@ async def create_configuration(payload: ConfigPayload):
                         original_campaign = admin_client.service.getAutodialCampaign(camp.name)
                         original_campaign.name = new_camp_name
                         admin_client.service.createAutodialCampaign(campaign=original_campaign)
-                    
                     print(f"    -> Cloned successfully.")
                 except Fault as e:
                     if "already exists" in e.message:
@@ -249,12 +236,8 @@ async def create_configuration(payload: ConfigPayload):
             with open(csv_path, mode="r", encoding="utf-8") as csvfile:
                 first_record = next(csv.DictReader(csvfile), None)
                 if first_record and "number" in first_record:
-                    record_type = config_client.get_type('ns0:record')
-                    list_add_type = config_client.get_type('ns0:listAddRecords')
-                    
-                    record_to_add = record_type(fields=[first_record["number"]])
-                    list_add_obj = list_add_type(fields=['number1'], records=[record_to_add])
-                    
+                    record_to_add = config_factory.record(fields=[first_record["number"]])
+                    list_add_obj = config_factory.listAddRecords(fields=['number1'], records=[record_to_add])
                     config_client.service.addRecordsToList(listName=manual_outbound_list_name, listAddRecords=list_add_obj)
                     print(f"    -> Inserted record: {first_record['number']}")
         except FileNotFoundError:
