@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.9.0") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="1.9.1") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -170,7 +170,6 @@ async def create_configuration(payload: ConfigPayload):
                 new_list_name = original_list_name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating list (simple clone): '{original_list_name}' to '{new_list_name}'")
 
-                # FIX: The 'list' type definition and 'createList' operation belong to the config_client.
                 list_type = config_client.get_type('ns0:list')
                 new_list_obj = list_type(
                     name=new_list_name,
@@ -196,7 +195,6 @@ async def create_configuration(payload: ConfigPayload):
                 new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating campaign profile: '{cp.name}' to '{new_cp_name}'")
 
-                # FIX: 'getCampaignProfile' is unavailable. Create a new profile with basic info instead.
                 cp_type = config_client.get_type('ns0:campaignProfile')
                 new_cp_obj = cp_type(
                     name=new_cp_name,
@@ -219,8 +217,6 @@ async def create_configuration(payload: ConfigPayload):
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Manually creating campaign: '{camp.name}' to '{new_camp_name}' of type '{camp.type}'")
 
-                    # FIX: 'cloneCampaign' is unavailable. Use create...Campaign methods based on type.
-                    # Note: This is a minimal implementation for creation. A full clone would be more complex.
                     if camp.type == 'INBOUND':
                         camp_type = admin_client.get_type('ns0:inboundCampaign')
                         new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
@@ -273,19 +269,33 @@ async def create_configuration(payload: ConfigPayload):
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
                 try:
-                    original = config_client.service.getCampaign(camp.name)
+                    # FIX: 'getCampaign' is unavailable. The 'camp' object from the earlier
+                    # 'getCampaigns' call already contains the necessary info.
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-                    new_profile = original.profileName.replace(default_location, sanitized_location_name)
-                    new_skill = original.skillName.replace(default_location, sanitized_location_name)
+                    
+                    new_profile = ""
+                    if hasattr(camp, 'profileName') and camp.profileName:
+                        new_profile = camp.profileName.replace(default_location, sanitized_location_name)
+
+                    new_skill = ""
+                    if hasattr(camp, 'skillName') and camp.skillName:
+                        new_skill = camp.skillName.replace(default_location, sanitized_location_name)
 
                     print(f"  - Modifying campaign '{new_camp_name}'")
-                    fields_to_update = config_client.get_type("ns0:campaign")()
-                    fields_to_update.profileName = new_profile
-                    fields_to_update.skillName = new_skill
-                    config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
-                    print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
+                    
+                    if new_profile or new_skill:
+                        fields_to_update = config_client.get_type("ns0:campaign")()
+                        if new_profile:
+                            fields_to_update.profileName = new_profile
+                        if new_skill:
+                            fields_to_update.skillName = new_skill
+                        
+                        config_client.service.modifyCampaign(name=new_camp_name, properties=fields_to_update)
+                        print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
+                    else:
+                        print(f"    -> No profile or skill found on original campaign to link.")
 
-                    if newly_created_campaign_lists:
+                    if newly_created_campaign_lists and camp.type != 'INBOUND':
                         config_client.service.addListsToCampaign(
                             campaignName=new_camp_name, lists=newly_created_campaign_lists
                         )
