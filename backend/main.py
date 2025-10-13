@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="2.1.0") # Final version
+app = FastAPI(title="Five9 Config Backend", version="2.2.0") # Final version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -284,22 +284,24 @@ async def create_configuration(payload: ConfigPayload):
 
                     print(f"  - Modifying campaign '{new_camp_name}'")
                     
-                    if new_profile or new_skill:
-                        # FIX: Use type-specific modify methods on the admin_client
-                        if camp.type == 'INBOUND':
+                    # FIX: Use the correct client and object structure for each campaign type
+                    if camp.type == 'INBOUND':
+                        if new_profile:
                             type_to_modify = admin_client.get_type("ns0:inboundCampaign")
-                            fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
+                            fields_to_update = type_to_modify(profileName=new_profile)
                             admin_client.service.modifyInboundCampaign(name=new_camp_name, campaign=fields_to_update)
-                        elif camp.type == 'OUTBOUND':
-                            type_to_modify = admin_client.get_type("ns0:outboundCampaign")
-                            fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
-                            admin_client.service.modifyOutboundCampaign(name=new_camp_name, campaign=fields_to_update)
-                        elif camp.type == 'AUTODIAL':
-                            type_to_modify = admin_client.get_type("ns0:autodialCampaign")
-                            fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
-                            admin_client.service.modifyAutodialCampaign(name=new_camp_name, campaign=fields_to_update)
-                        
-                        print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
+                            print(f"    -> Set Profile: '{new_profile}'")
+                    elif camp.type in ['OUTBOUND', 'AUTODIAL']:
+                        if new_profile or new_skill:
+                            if camp.type == 'OUTBOUND':
+                                type_to_modify = admin_client.get_type("ns0:outboundCampaign")
+                                fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
+                                admin_client.service.modifyOutboundCampaign(name=new_camp_name, campaign=fields_to_update)
+                            else: # AUTODIAL
+                                type_to_modify = admin_client.get_type("ns0:autodialCampaign")
+                                fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
+                                admin_client.service.modifyAutodialCampaign(name=new_camp_name, campaign=fields_to_update)
+                            print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
                     else:
                         print(f"    -> No profile or skill found on original campaign to link.")
 
@@ -310,6 +312,8 @@ async def create_configuration(payload: ConfigPayload):
                         print(f"    -> Added {len(newly_created_campaign_lists)} lists to campaign.")
                 except Fault as e:
                     print(f"    -> FAILED to re-link campaign for original '{camp.name}': {e.message}")
+                except Exception as e:
+                    print(f"    -> FAILED with unexpected re-link error: {e}")
 
 
         return {"message": f"Successfully created configuration for {payload.location}."}
