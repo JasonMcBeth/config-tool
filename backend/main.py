@@ -172,9 +172,8 @@ async def create_configuration(payload: ConfigPayload):
         for list_name in list_names_to_create:
             try:
                 print(f"  - Creating list: '{list_name}'")
-                # FIX: listInfo only accepts 'name' and 'size' parameters (no description)
-                new_list_info_obj = config_factory.listInfo(name=list_name, size=0)
-                config_client.service.createList(listInfo=new_list_info_obj)
+                # FIX: createList only takes listName as parameter
+                config_client.service.createList(listName=list_name)
                 print(f"    -> Created successfully.")
             except Fault as e:
                 if "already exists" in e.message:
