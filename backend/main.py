@@ -191,7 +191,8 @@ async def create_configuration(payload: ConfigPayload):
                 try:
                     new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Creating campaign profile: '{cp.name}' to '{new_cp_name}'")
-                    new_cp_obj = config_factory.campaignProfile(name=new_cp_name, description=cp.description)
+                    # FIX: Use campaignProfileInfo instead of campaignProfile
+                    new_cp_obj = config_factory.campaignProfileInfo(name=new_cp_name, description=cp.description)
                     config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
                     print(f"    -> Created successfully.")
                 except Fault as e:
