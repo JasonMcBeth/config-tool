@@ -7,7 +7,7 @@ from zeep import Client, Settings, Transport
 from zeep.exceptions import Fault
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pantic import BaseModel
+from pydantic import BaseModel
 
 # ==============================================================
 # 🔧 CONFIGURATION
@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.5.0") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="1.5.1") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -102,7 +102,6 @@ async def create_configuration(payload: ConfigPayload):
                 new_skill_name = original_skill_name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually cloning skill: '{original_skill_name}' to '{new_skill_name}'")
 
-                # FIX: Implement manual clone for skills since 'cloneSkill' operation is not available.
                 original_skill = config_client.service.getSkill(original_skill_name)
                 skill_type = config_client.get_type('ns0:skill')
                 new_skill_obj = skill_type(
@@ -125,7 +124,6 @@ async def create_configuration(payload: ConfigPayload):
                     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
                     print(f"  - Manually cloning profile: '{profile.name}' to '{new_profile_name}'")
                     
-                    # FIX: Implement manual clone for user profiles since 'cloneUserProfile' is unavailable.
                     original_profile = admin_client.service.getUserProfile(profile.name)
                     profile_type = admin_client.get_type('ns0:userProfile')
                     new_profile_obj = profile_type(
@@ -148,7 +146,6 @@ async def create_configuration(payload: ConfigPayload):
                 new_group_name = group.name.replace(default_location, sanitized_location_name)
                 try:
                     print(f"  - Creating group: '{new_group_name}'")
-                    # FIX: createAgentGroup expects a complex 'agentGroup' object, not just a string name.
                     agent_group_type = admin_client.get_type('ns0:agentGroup')
                     new_agent_group = agent_group_type(name=new_group_name)
                     admin_client.service.createAgentGroup(group=new_agent_group)
@@ -159,8 +156,6 @@ async def create_configuration(payload: ConfigPayload):
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
         lists_response = config_client.service.getListsInfo(listNamePattern=search_pattern)
-        # FIX: The getListsInfo response is the list itself, not an object containing a '.lists' attribute.
-        # If the response is not None, we use it directly.
         lists_to_clone = lists_response if lists_response else []
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
