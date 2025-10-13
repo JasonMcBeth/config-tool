@@ -235,19 +235,59 @@ async def create_configuration(payload: ConfigPayload):
                 try:
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Cloning campaign: '{camp.name}' to '{new_camp_name}'")
+                    
+                    # DEBUG: Check disposition handling for each campaign type
+                    print(f"    -> DEBUG: Campaign type: {camp.type}")
+                    
                     if camp.type == 'INBOUND':
                         original_campaign = admin_client.service.getInboundCampaign(camp.name)
+                        print(f"    -> DEBUG: Inbound campaign attributes: {dir(original_campaign)}")
+                        
+                        # Check if dispositions are included
+                        if hasattr(original_campaign, 'dispositions'):
+                            print(f"    -> DEBUG: Has 'dispositions' attribute: {original_campaign.dispositions}")
+                        
                         original_campaign.name = new_camp_name
                         admin_client.service.createInboundCampaign(campaign=original_campaign)
+                        
                     elif camp.type == 'OUTBOUND':
                         original_campaign = admin_client.service.getOutboundCampaign(camp.name)
+                        print(f"    -> DEBUG: Outbound campaign attributes: {dir(original_campaign)}")
+                        
+                        # Check if dispositions are included
+                        if hasattr(original_campaign, 'dispositions'):
+                            print(f"    -> DEBUG: Has 'dispositions' attribute: {original_campaign.dispositions}")
+                        
                         original_campaign.name = new_camp_name
                         admin_client.service.createOutboundCampaign(campaign=original_campaign)
+                        
                     elif camp.type == 'AUTODIAL':
                         original_campaign = admin_client.service.getAutodialCampaign(camp.name)
+                        print(f"    -> DEBUG: Autodial campaign attributes: {dir(original_campaign)}")
+                        
+                        # Check if dispositions are included
+                        if hasattr(original_campaign, 'dispositions'):
+                            print(f"    -> DEBUG: Has 'dispositions' attribute: {original_campaign.dispositions}")
+                        
                         original_campaign.name = new_camp_name
                         admin_client.service.createAutodialCampaign(campaign=original_campaign)
+                        
                     print(f"    -> Cloned successfully.")
+                    
+                    # DEBUG: Check what dispositions the NEW campaign has
+                    try:
+                        # Try to get dispositions using campaign profile
+                        if hasattr(camp, 'profileName') and camp.profileName:
+                            new_profile_name = camp.profileName.replace(default_location, sanitized_location_name)
+                            profile_disps = config_client.service.getCampaignProfileDispositions(profileName=new_profile_name)
+                            print(f"    -> DEBUG: Profile '{new_profile_name}' has {len(profile_disps) if profile_disps else 0} dispositions")
+                            
+                            if profile_disps and len(profile_disps) > 0:
+                                print(f"    -> DEBUG: First disposition structure: {dir(profile_disps[0])}")
+                                print(f"    -> DEBUG: First disposition details: {profile_disps[0]}")
+                    except Exception as disp_err:
+                        print(f"    -> DEBUG: Could not check dispositions: {disp_err}")
+                    
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> SKIPPED: Campaign '{new_camp_name}' already exists.")
