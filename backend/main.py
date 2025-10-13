@@ -191,6 +191,14 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- Campaign Profiles (uses CONFIG client) ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
+        
+        # DEBUG: Print type structure for campaign filter criterion
+        try:
+            print(f"DEBUG: campaignFilterCriterion type: {config_factory.campaignFilterCriterion}")
+            print(f"DEBUG: crmCriteriaGrouping type: {config_factory.crmCriteriaGrouping}")
+        except Exception as debug_err:
+            print(f"Could not inspect filter types: {debug_err}")
+        
         campaign_profiles_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
         if campaign_profiles_response:
             for cp in campaign_profiles_response:
@@ -203,28 +211,35 @@ async def create_configuration(payload: ConfigPayload):
                     config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
                     print(f"    -> Created successfully.")
                     
-                    # Copy campaign profile filters from source to new profile
-                    try:
-                        print(f"    -> Copying campaign profile filters...")
-                        original_filter = config_client.service.getCampaignProfileFilter(cp.name)
-                        
-                        if original_filter and hasattr(original_filter, 'criteria'):
-                            # Apply the same filter criteria to the new campaign profile
-                            config_client.service.modifyCampaignProfileCrmCriteria(
-                                campaignProfileName=new_cp_name,
-                                crmCriteria=original_filter.criteria
-                            )
-                            print(f"    -> Filters copied successfully.")
-                        else:
-                            print(f"    -> No filters found on source profile.")
-                    except Exception as filter_error:
-                        print(f"    -> WARNING: Could not copy filters: {filter_error}")
-                        
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> SKIPPED: Profile '{new_cp_name}' already exists.")
                     else:
                         print(f"    -> FAILED to create profile '{new_cp_name}': {e.message}")
+                        continue
+                
+                # Copy campaign profile filters - DEBUG to see structure
+                try:
+                    print(f"    -> Getting filters from source profile '{cp.name}'...")
+                    original_filter = config_client.service.getCampaignProfileFilter(profileName=cp.name)
+                    
+                    if original_filter:
+                        print(f"    -> DEBUG: Filter object type: {type(original_filter)}")
+                        print(f"    -> DEBUG: Filter attributes: {dir(original_filter)}")
+                        
+                        # Check what's in the filter
+                        if hasattr(original_filter, 'criteria') and original_filter.criteria:
+                            print(f"    -> DEBUG: Found {len(original_filter.criteria)} criteria")
+                            print(f"    -> DEBUG: First criterion: {original_filter.criteria[0]}")
+                        
+                        if hasattr(original_filter, 'grouping'):
+                            print(f"    -> DEBUG: Grouping: {original_filter.grouping}")
+                    else:
+                        print(f"    -> No filters on source profile.")
+                        
+                except Exception as filter_error:
+                    print(f"    -> WARNING: Could not get filters: {filter_error}")
+                    traceback.print_exc()
 
         # --- Campaigns (uses ADMIN client for creation) ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
