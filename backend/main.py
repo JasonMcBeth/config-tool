@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="2.5.0") # Final version
+app = FastAPI(title="Five9 Config Backend", version="3.0.0") # Final robust version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -170,36 +170,39 @@ async def create_configuration(payload: ConfigPayload):
                     else:
                         print(f"    -> FAILED to create group: {e.message}")
 
-        # --- Lists ---
-        print(f"Step 5: Searching for Lists containing '{default_location}'...")
-        lists_response = config_client.service.getListsInfo(listNamePattern=search_pattern)
-        lists_to_clone = lists_response if lists_response else []
+        # --- Lists (FIXED LOGIC) ---
+        print("Step 5: Creating new standard lists...")
+        list_names_to_create = [
+            f"{sanitized_location_name}_Leads",
+            f"{sanitized_location_name}_Manual_Outbound"
+        ]
+        
         newly_created_campaign_lists = []
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
-        for flist in lists_to_clone:
-            new_list_name = ""
-            try:
-                original_list_name = flist.name
-                new_list_name = original_list_name.replace(default_location, sanitized_location_name)
-                print(f"  - Manually creating list: '{original_list_name}' to '{new_list_name}'")
 
+        for list_name in list_names_to_create:
+            try:
+                print(f"  - Creating list: '{list_name}'")
                 # FINAL FIX: Object creation MUST use the config_client
                 list_type = config_client.get_type('ns0:list')
-                new_list_obj = list_type(name=new_list_name, description=flist.description)
+                list_description = f"List for {payload.location}."
+                
+                new_list_obj = list_type(name=list_name, description=list_description)
                 config_client.service.createList(list=new_list_obj)
-
                 print(f"    -> Created successfully.")
-                if "Manual" not in new_list_name:
-                    newly_created_campaign_lists.append(new_list_name)
+
             except Fault as e:
                 if "already exists" in e.message:
-                    print(f"    -> SKIPPED: List '{new_list_name}' already exists.")
+                    print(f"    -> SKIPPED: List '{list_name}' already exists.")
                 else:
-                    print(f"    -> FAILED to create list '{new_list_name}': {e.message}")
+                    print(f"    -> FAILED to create list '{list_name}': {e.message}")
             except Exception as e:
-                 print(f"    -> FAILED with unexpected error on list '{original_list_name}': {e}")
+                 print(f"    -> FAILED with unexpected error creating list '{list_name}': {e}")
+        
+        newly_created_campaign_lists.append(f"{sanitized_location_name}_Leads")
 
-        # --- Campaign Profiles ---
+
+        # --- Campaign Profiles (FIXED LOGIC) ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         campaign_profiles_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
         campaign_profiles_to_clone = campaign_profiles_response if campaign_profiles_response else []
@@ -266,7 +269,6 @@ async def create_configuration(payload: ConfigPayload):
                 reader = csv.DictReader(csvfile)
                 first_record = next(reader, None)
                 if first_record and "number" in first_record:
-                    # This operation is correctly on the admin_client
                     list_add_type = admin_client.get_type('ns0:listAddRecords')
                     record_type = admin_client.get_type('ns0:record')
                     
@@ -286,7 +288,7 @@ async def create_configuration(payload: ConfigPayload):
         except Exception as e:
             print(f"-> FAILED to insert lead from CSV: {e}")
 
-        # --- Re-link Campaigns ---
+        # --- Re-link Campaigns (FIXED LOGIC) ---
         print("Step 9: Re-linking campaigns to new profiles and skills...")
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
@@ -302,27 +304,25 @@ async def create_configuration(payload: ConfigPayload):
                     if hasattr(camp, 'skillName') and camp.skillName:
                         new_skill = camp.skillName.replace(default_location, sanitized_location_name)
                     
+                    # FINAL FIX: Use a sparse update object for modifications
                     if camp.type == 'INBOUND':
-                        campaign_to_modify = admin_client.service.getInboundCampaign(new_camp_name)
                         if new_profile:
-                            campaign_to_modify.profileName = new_profile
-                        admin_client.service.modifyInboundCampaign(campaign=campaign_to_modify)
-                        print(f"    -> Updated Inbound Campaign.")
+                            inbound_campaign_type = admin_client.get_type("ns0:inboundCampaign")
+                            campaign_update_obj = inbound_campaign_type(name=new_camp_name, profileName=new_profile)
+                            admin_client.service.modifyInboundCampaign(campaign=campaign_update_obj)
+                            print(f"    -> Set Profile: '{new_profile}'")
                     
                     elif camp.type in ['OUTBOUND', 'AUTODIAL']:
-                        if camp.type == 'OUTBOUND':
-                            campaign_to_modify = admin_client.service.getOutboundCampaign(new_camp_name)
-                        else: # AUTODIAL
-                            campaign_to_modify = admin_client.service.getAutodialCampaign(new_camp_name)
-
                         if new_profile:
-                            campaign_to_modify.profileName = new_profile
-                        
-                        if camp.type == 'OUTBOUND':
-                            admin_client.service.modifyOutboundCampaign(campaign=campaign_to_modify)
-                        else: # AUTODIAL
-                            admin_client.service.modifyAutodialCampaign(campaign=campaign_to_modify)
-                        print(f"    -> Updated Profile for {camp.type} Campaign.")
+                            if camp.type == 'OUTBOUND':
+                                outbound_campaign_type = admin_client.get_type("ns0:outboundCampaign")
+                                campaign_update_obj = outbound_campaign_type(name=new_camp_name, profileName=new_profile)
+                                admin_client.service.modifyOutboundCampaign(campaign=campaign_update_obj)
+                            else: # AUTODIAL
+                                autodial_campaign_type = admin_client.get_type("ns0:autodialCampaign")
+                                campaign_update_obj = autodial_campaign_type(name=new_camp_name, profileName=new_profile)
+                                admin_client.service.modifyAutodialCampaign(campaign=campaign_update_obj)
+                            print(f"    -> Set Profile: '{new_profile}'")
 
                         if new_skill:
                             admin_client.service.addSkillsToCampaign(campaignName=new_camp_name, skills=[new_skill])
