@@ -335,8 +335,14 @@ async def create_configuration(payload: ConfigPayload):
                             print(f"    -> Linked Skill: '{new_skill}'")
                         
                         if newly_created_campaign_lists:
-                            config_client.service.addListsToCampaign(campaignName=new_camp_name, lists=newly_created_campaign_lists)
-                            print(f"    -> Added {len(newly_created_campaign_lists)} lists.")
+                            # Create ListState objects with listName property
+                            list_states = []
+                            for list_name in newly_created_campaign_lists:
+                                list_state = admin_factory.listState(listName=list_name)
+                                list_states.append(list_state)
+                            
+                            admin_client.service.addListsToCampaign(campaignName=new_camp_name, lists=list_states)
+                            print(f"    -> Added {len(list_states)} lists.")
                     
                     # Assign Blended_Inbound_Outbound skill to ALL campaigns
                     try:
