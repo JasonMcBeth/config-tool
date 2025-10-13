@@ -120,7 +120,10 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- User Profiles ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
-        profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePattern=search_pattern)
+        # --- THE CORRECTION IS HERE ---
+        # The keyword argument must be 'userProfileNamePatern' (with one 'r'),
+        # not 'userProfileNamePattern'. This matches the typo in the Five9 WSDL definition.
+        profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePatern=search_pattern)
         if profiles_to_clone:
             for profile in profiles_to_clone:
                 new_profile_name = profile.name.replace(default_location, sanitized_location_name)
