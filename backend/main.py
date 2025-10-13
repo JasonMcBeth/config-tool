@@ -7,7 +7,7 @@ from zeep import Client, Settings, Transport
 from zeep.exceptions import Fault
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel
+from pantic import BaseModel
 
 # ==============================================================
 # 🔧 CONFIGURATION
@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="2.2.0") # Final version
+app = FastAPI(title="Five9 Config Backend", version="2.3.0") # Final version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -284,26 +284,32 @@ async def create_configuration(payload: ConfigPayload):
 
                     print(f"  - Modifying campaign '{new_camp_name}'")
                     
-                    # FIX: Use the correct client and object structure for each campaign type
+                    # FINAL FIX: Use correct client, object structure, and parameters for each campaign type modification
                     if camp.type == 'INBOUND':
                         if new_profile:
                             type_to_modify = admin_client.get_type("ns0:inboundCampaign")
-                            fields_to_update = type_to_modify(profileName=new_profile)
-                            admin_client.service.modifyInboundCampaign(name=new_camp_name, campaign=fields_to_update)
+                            # Inbound modify doesn't take skillName, only profileName. The name must be in the object.
+                            fields_to_update = type_to_modify(name=new_camp_name, profileName=new_profile)
+                            admin_client.service.modifyInboundCampaign(campaign=fields_to_update)
                             print(f"    -> Set Profile: '{new_profile}'")
                     elif camp.type in ['OUTBOUND', 'AUTODIAL']:
-                        if new_profile or new_skill:
+                        if new_profile: # Skill is already set during the full clone
                             if camp.type == 'OUTBOUND':
                                 type_to_modify = admin_client.get_type("ns0:outboundCampaign")
-                                fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
-                                admin_client.service.modifyOutboundCampaign(name=new_camp_name, campaign=fields_to_update)
+                                # Name must be in the object, and skillName is not a valid field for modify
+                                fields_to_update = type_to_modify(name=new_camp_name, profileName=new_profile)
+                                admin_client.service.modifyOutboundCampaign(campaign=fields_to_update)
                             else: # AUTODIAL
                                 type_to_modify = admin_client.get_type("ns0:autodialCampaign")
-                                fields_to_update = type_to_modify(profileName=new_profile, skillName=new_skill)
-                                admin_client.service.modifyAutodialCampaign(name=new_camp_name, campaign=fields_to_update)
-                            print(f"    -> Set Profile: '{new_profile}', Skill: '{new_skill}'")
-                    else:
-                        print(f"    -> No profile or skill found on original campaign to link.")
+                                fields_to_update = type_to_modify(name=new_camp_name, profileName=new_profile)
+                                admin_client.service.modifyAutodialCampaign(campaign=fields_to_update)
+                            print(f"    -> Set Profile: '{new_profile}'")
+                    
+                    # Re-add skills for Outbound/Autodial since it can't be done in modify
+                    if new_skill and camp.type in ['OUTBOUND', 'AUTODIAL']:
+                        admin_client.service.addSkillsToCampaign(campaignName=new_camp_name, skills=[new_skill])
+                        print(f"    -> Set Skill: '{new_skill}'")
+
 
                     if newly_created_campaign_lists and camp.type != 'INBOUND':
                         config_client.service.addListsToCampaign(
@@ -336,7 +342,7 @@ def health_check():
     return {"status": "ok", "message": "Five9 Config Backend is running."}
 
 # ==============================================================
-# 🧰 DEBUG ROUTE — List available WSDL operations
+# 🰰 DEBUG ROUTE — List available WSDL operations
 # ==============================================================
 
 @app.get("/api/wsdl")
