@@ -20,7 +20,6 @@ DEFAULT_LOCATION_MAP = {
     "PST": "Fullerton"
 }
 
-# ⚠️ Adjust these URLs for your Five9 region (e.g. api.us2.five9.com)
 ADMIN_WSDL = "https://api.five9.com/wsadmin/v12/AdminWebService?wsdl"
 CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 
@@ -28,7 +27,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="6.3.0")
+app = FastAPI(title="Five9 Config Backend", version="6.6.0")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -55,7 +54,8 @@ class ConfigPayload(BaseModel):
     password: str
     location: str
     timezone: str
-    ghlLocationId: str = ""  # Optional – not used directly yet
+    ghlLocationId: str = ""
+    force_update: bool = False  # 👈 NEW FLAG
 
 # ==============================================================
 # 🧠 MAIN ENDPOINT
@@ -66,9 +66,9 @@ async def create_configuration(payload: ConfigPayload):
     print(f"--- Received request for new location: '{payload.location}' ({payload.timezone}) ---")
     sanitized_location_name = payload.location.replace(' ', '_')
     print(f"--- Sanitized location name to: '{sanitized_location_name}' ---")
+    print(f"--- Force update mode: {payload.force_update} ---")
 
     try:
-        # 1️⃣ Determine base template
         default_location = DEFAULT_LOCATION_MAP.get(payload.timezone)
         if not default_location:
             raise HTTPException(status_code=400, detail=f"Invalid timezone: '{payload.timezone}'.")
@@ -164,7 +164,6 @@ async def create_configuration(payload: ConfigPayload):
             f"{sanitized_location_name}_Leads",
             f"{sanitized_location_name}_Manual_Outbound"
         ]
-        newly_created_campaign_lists = []
         for list_name in list_names_to_create:
             try:
                 print(f"  - Creating list: '{list_name}'")
@@ -175,7 +174,6 @@ async def create_configuration(payload: ConfigPayload):
                     print(f"    -> SKIPPED: List '{list_name}' already exists.")
                 else:
                     print(f"    -> FAILED: {e.message}")
-        newly_created_campaign_lists.append(f"{sanitized_location_name}_Leads")
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
@@ -190,7 +188,7 @@ async def create_configuration(payload: ConfigPayload):
                     new_cp_obj = config_factory.campaignProfileInfo(name=new_cp_name, description=cp.description)
                     config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
                     created_or_existing = True
-                    print("    -> Created successfully.")
+                    print(f"    -> Created successfully.")
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> Profile '{new_cp_name}' already exists. Updating filters instead.")
@@ -203,60 +201,85 @@ async def create_configuration(payload: ConfigPayload):
                     try:
                         print(f"    -> Getting filters from source profile '{cp.name}'...")
                         original_filter = config_client.service.getCampaignProfileFilter(cp.name)
-                        if original_filter:
-                            print(f"    -> DEBUG: Filter attributes: {original_filter.__dict__.keys()}")
-                            if hasattr(original_filter, "grouping"):
-                                print(f"    -> DEBUG: Grouping: {vars(original_filter.grouping)}")
+                        if not original_filter:
+                            print("    -> No filters found on source profile.")
+                            continue
 
-                            grouping_kwargs = {"type": original_filter.grouping.type}
-                            if hasattr(original_filter.grouping, "expression"):
-                                grouping_kwargs["expression"] = original_filter.grouping.expression
-                            grouping_obj = config_factory.crmCriteriaGrouping(**grouping_kwargs)
+                        print(f"    -> DEBUG: Grouping: {vars(original_filter.grouping)}")
+                        grouping_kwargs = {"type": original_filter.grouping.type}
+                        if hasattr(original_filter.grouping, "expression"):
+                            grouping_kwargs["expression"] = original_filter.grouping.expression
+                        grouping_obj = config_factory.crmCriteriaGrouping(**grouping_kwargs)
 
-                            add_criteria = []
-                            for crit in getattr(original_filter, "crmCriteria", []):
-                                crit_kwargs = {
-                                    "leftValue": crit.leftValue,
-                                    "compareOperator": crit.compareOperator,
-                                }
-                                if hasattr(crit, "rightValue"):
-                                    crit_kwargs["rightValue"] = crit.rightValue
-                                crit_obj = config_factory.campaignFilterCriterion(**crit_kwargs)
-                                add_criteria.append(crit_obj)
+                        # --- Build criteria
+                        add_criteria = []
+                        for crit in getattr(original_filter, "crmCriteria", []):
+                            crit_kwargs = {
+                                "leftValue": crit.leftValue,
+                                "compareOperator": crit.compareOperator,
+                            }
+                            if hasattr(crit, "rightValue"):
+                                crit_kwargs["rightValue"] = crit.rightValue
+                            crit_obj = config_factory.campaignFilterCriterion(**crit_kwargs)
+                            add_criteria.append(crit_obj)
+                            print(f"      -> Criterion: {crit.leftValue} {crit.compareOperator} {getattr(crit, 'rightValue', '')}")
 
-                            order_by_fields = []
-                            for ob in getattr(original_filter, "orderByFields", []):
-                                order_obj = config_factory.orderByField(
-                                    fieldname=ob.fieldname,
-                                    rank=ob.rank,
-                                    descending=ob.descending
+                        order_by_fields = []
+                        for ob in getattr(original_filter, "orderByFields", []):
+                            order_obj = config_factory.orderByField(
+                                fieldName=ob.fieldName,
+                                rank=ob.rank,
+                                descending=ob.descending
+                            )
+                            order_by_fields.append(order_obj)
+
+                        # --- Duplicate prevention or force update
+                        dest_filter = None
+                        try:
+                            dest_filter = config_client.service.getCampaignProfileFilter(new_cp_name)
+                        except Exception:
+                            dest_filter = None
+
+                        if payload.force_update:
+                            print(f"    -> Force updating filters for '{new_cp_name}'...")
+                            if dest_filter and getattr(dest_filter, "crmCriteria", []):
+                                # Remove all existing criteria before re-adding
+                                config_client.service.modifyCampaignProfileCrmCriteria(
+                                    profileName=new_cp_name,
+                                    grouping=grouping_obj,
+                                    addCriteria=[],
+                                    removeCriteria=dest_filter.crmCriteria
                                 )
-                                order_by_fields.append(order_obj)
+                        else:
+                            # Skip duplicates
+                            existing = set()
+                            if dest_filter and getattr(dest_filter, "crmCriteria", []):
+                                for ec in dest_filter.crmCriteria:
+                                    existing.add((ec.leftValue, ec.compareOperator, getattr(ec, "rightValue", None)))
+                            add_criteria = [
+                                crit for crit in add_criteria
+                                if (crit.leftValue, crit.compareOperator, getattr(crit, "rightValue", None)) not in existing
+                            ]
 
+                        # --- Apply updates
+                        if add_criteria:
                             config_client.service.modifyCampaignProfileCrmCriteria(
                                 profileName=new_cp_name,
                                 grouping=grouping_obj,
                                 addCriteria=add_criteria,
-                                removeCriteria=[],
+                                removeCriteria=[]
                             )
 
-                            if order_by_fields:
-                                config_client.service.modifyCampaignProfileFilterOrder(
-                                    campaignProfile=new_cp_name,
-                                    addOrderByField=order_by_fields,
-                                    removeOrderByField=[]
-                                )
+                        if order_by_fields:
+                            config_client.service.modifyCampaignProfileFilterOrder(
+                                campaignProfile=new_cp_name,
+                                addOrderByField=order_by_fields,
+                                removeOrderByField=[]
+                            )
 
-                            print(f"    -> Filters copied/updated successfully for '{new_cp_name}'.")
-                        else:
-                            print("    -> No filters found on source profile.")
+                        print(f"    -> Filters copied/updated successfully for '{new_cp_name}'.")
                     except Exception as filter_error:
                         print(f"    -> WARNING: Could not copy filters to '{new_cp_name}': {filter_error}")
-
-        # (Steps 7–10 remain unchanged in your original code)
-        # ==============================================================
-        # ✅ HEALTH CHECK RESPONSE
-        # ==============================================================
 
         return {
             "message": f"Successfully completed configuration for {payload.location}.",
