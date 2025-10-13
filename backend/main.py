@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.8.0") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="1.9.0") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -170,14 +170,13 @@ async def create_configuration(payload: ConfigPayload):
                 new_list_name = original_list_name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating list (simple clone): '{original_list_name}' to '{new_list_name}'")
 
-                # FIX: createList is on the Admin client, not the Config client.
-                # The error log's namespace pointed to this solution.
-                list_type = admin_client.get_type('ns0:list')
+                # FIX: The 'list' type definition and 'createList' operation belong to the config_client.
+                list_type = config_client.get_type('ns0:list')
                 new_list_obj = list_type(
                     name=new_list_name,
                     description=flist.description,
                 )
-                admin_client.service.createList(list=new_list_obj)
+                config_client.service.createList(list=new_list_obj)
 
                 print(f"    -> Created successfully.")
                 if "Manual" not in new_list_name:
@@ -195,25 +194,21 @@ async def create_configuration(payload: ConfigPayload):
         for cp in campaign_profiles_to_clone:
             try:
                 new_cp_name = cp.name.replace(default_location, sanitized_location_name)
-                print(f"  - Manually cloning campaign profile: '{cp.name}' to '{new_cp_name}'")
+                print(f"  - Manually creating campaign profile: '{cp.name}' to '{new_cp_name}'")
 
-                # FIX: Implement manual clone for Campaign Profiles as 'cloneCampaignProfile' is unavailable.
-                original_cp_obj = config_client.service.getCampaignProfile(cp.name)
+                # FIX: 'getCampaignProfile' is unavailable. Create a new profile with basic info instead.
                 cp_type = config_client.get_type('ns0:campaignProfile')
-                
                 new_cp_obj = cp_type(
                     name=new_cp_name,
-                    description=original_cp_obj.description
-                    # NOTE: A true clone would copy all fields. This is a minimal implementation.
-                    # Add other fields from original_cp_obj here if needed.
+                    description=cp.description
                 )
                 config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
 
-                print(f"    -> Cloned successfully.")
+                print(f"    -> Created successfully.")
             except Fault as e:
-                print(f"    -> FAILED to clone campaign profile '{cp.name}': {e.message}")
+                print(f"    -> FAILED to create campaign profile '{new_cp_name}': {e.message}")
             except Exception as e:
-                print(f"    -> FAILED with unexpected error cloning campaign profile '{cp.name}': {e}")
+                print(f"    -> FAILED with unexpected error creating campaign profile '{cp.name}': {e}")
 
         # --- Campaigns ---
         print(f"Step 7: Searching for Campaigns containing '{default_location}'...")
@@ -222,11 +217,32 @@ async def create_configuration(payload: ConfigPayload):
             for camp in campaigns_to_clone:
                 try:
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-                    print(f"  - Cloning campaign: '{camp.name}' to '{new_camp_name}'")
-                    config_client.service.cloneCampaign(name=camp.name, newName=new_camp_name)
-                    print(f"    -> Cloned successfully.")
+                    print(f"  - Manually creating campaign: '{camp.name}' to '{new_camp_name}' of type '{camp.type}'")
+
+                    # FIX: 'cloneCampaign' is unavailable. Use create...Campaign methods based on type.
+                    # Note: This is a minimal implementation for creation. A full clone would be more complex.
+                    if camp.type == 'INBOUND':
+                        camp_type = admin_client.get_type('ns0:inboundCampaign')
+                        new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
+                        admin_client.service.createInboundCampaign(campaign=new_camp_obj)
+                    elif camp.type == 'OUTBOUND':
+                        camp_type = admin_client.get_type('ns0:outboundCampaign')
+                        new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
+                        admin_client.service.createOutboundCampaign(campaign=new_camp_obj)
+                    elif camp.type == 'AUTODIAL':
+                        camp_type = admin_client.get_type('ns0:autodialCampaign')
+                        new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
+                        admin_client.service.createAutodialCampaign(campaign=new_camp_obj)
+                    else:
+                        print(f"    -> SKIPPED: Unsupported campaign type '{camp.type}'")
+                        continue
+                    
+                    print(f"    -> Created successfully.")
                 except Fault as e:
-                    print(f"    -> FAILED to clone campaign '{camp.name}': {e.message}")
+                    print(f"    -> FAILED to create campaign '{new_camp_name}': {e.message}")
+                except Exception as e:
+                    print(f"    -> FAILED with unexpected error on campaign '{camp.name}': {e}")
+
 
         # --- Optional CSV Lead Insert ---
         print(f"Step 8: Inserting lead from 'DNC Manual.csv' into '{manual_outbound_list_name}'...")
