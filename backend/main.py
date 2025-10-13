@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="2.0.0") # Final version
+app = FastAPI(title="Five9 Config Backend", version="2.1.0") # Final version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -170,6 +170,7 @@ async def create_configuration(payload: ConfigPayload):
                 new_list_name = original_list_name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating list (simple clone): '{original_list_name}' to '{new_list_name}'")
 
+                # FIX: List operations are on the config_client
                 list_type = config_client.get_type('ns0:list')
                 new_list_obj = list_type(
                     name=new_list_name,
@@ -194,7 +195,8 @@ async def create_configuration(payload: ConfigPayload):
             try:
                 new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating campaign profile: '{cp.name}' to '{new_cp_name}'")
-
+                
+                # FIX: Campaign Profile operations are on the config_client
                 cp_type = config_client.get_type('ns0:campaignProfile')
                 new_cp_obj = cp_type(
                     name=new_cp_name,
@@ -215,27 +217,28 @@ async def create_configuration(payload: ConfigPayload):
             for camp in campaigns_to_clone:
                 try:
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
-                    print(f"  - Manually creating campaign: '{camp.name}' to '{new_camp_name}' of type '{camp.type}'")
+                    print(f"  - Manually cloning campaign: '{camp.name}' to '{new_camp_name}' of type '{camp.type}'")
 
+                    # FIX: Implement full manual clone by fetching original object first
                     if camp.type == 'INBOUND':
-                        camp_type = admin_client.get_type('ns0:inboundCampaign')
-                        new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
-                        admin_client.service.createInboundCampaign(campaign=new_camp_obj)
+                        original_campaign = admin_client.service.getInboundCampaign(camp.name)
+                        original_campaign.name = new_camp_name
+                        admin_client.service.createInboundCampaign(campaign=original_campaign)
                     elif camp.type == 'OUTBOUND':
-                        camp_type = admin_client.get_type('ns0:outboundCampaign')
-                        new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
-                        admin_client.service.createOutboundCampaign(campaign=new_camp_obj)
+                        original_campaign = admin_client.service.getOutboundCampaign(camp.name)
+                        original_campaign.name = new_camp_name
+                        admin_client.service.createOutboundCampaign(campaign=original_campaign)
                     elif camp.type == 'AUTODIAL':
-                        camp_type = admin_client.get_type('ns0:autodialCampaign')
-                        new_camp_obj = camp_type(name=new_camp_name, description=camp.description)
-                        admin_client.service.createAutodialCampaign(campaign=new_camp_obj)
+                        original_campaign = admin_client.service.getAutodialCampaign(camp.name)
+                        original_campaign.name = new_camp_name
+                        admin_client.service.createAutodialCampaign(campaign=original_campaign)
                     else:
                         print(f"    -> SKIPPED: Unsupported campaign type '{camp.type}'")
                         continue
                     
-                    print(f"    -> Created successfully.")
+                    print(f"    -> Cloned successfully.")
                 except Fault as e:
-                    print(f"    -> FAILED to create campaign '{new_camp_name}': {e.message}")
+                    print(f"    -> FAILED to clone campaign '{camp.name}': {e.message}")
                 except Exception as e:
                     print(f"    -> FAILED with unexpected error on campaign '{camp.name}': {e}")
 
