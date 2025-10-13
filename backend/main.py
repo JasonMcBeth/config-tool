@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="6.2.0")
+app = FastAPI(title="Five9 Config Backend", version="6.3.0")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -55,7 +55,7 @@ class ConfigPayload(BaseModel):
     password: str
     location: str
     timezone: str
-    ghlLocationId: str  # NEW: For Contact Record Lookup Condition
+    ghlLocationId: str = ""  # Optional - not currently used by API (field restrictions/lookup must be set manually)
 
 # ==============================================================
 # 🧠 MAIN ENDPOINT
@@ -124,16 +124,6 @@ async def create_configuration(payload: ConfigPayload):
 
         # --- User Profiles (uses ADMIN client) ---
         print(f"Step 3: Searching for User Profiles containing '{default_location}'...")
-        
-        # TEMPORARY DEBUG: Print type signatures
-        print("DEBUG: Inspecting WSDL types...")
-        try:
-            print(f"crmFieldCriterion type: {admin_factory.crmFieldCriterion}")
-            print(f"crmLookupCriteria type: {admin_factory.crmLookupCriteria}")
-            print(f"userProfile type: {admin_factory.userProfile}")
-        except Exception as debug_err:
-            print(f"Could not inspect types: {debug_err}")
-        
         profiles_to_clone = config_client.service.getUserProfiles(userProfileNamePatern=search_pattern)
         if profiles_to_clone:
             for profile in profiles_to_clone:
@@ -142,10 +132,6 @@ async def create_configuration(payload: ConfigPayload):
                     new_profile_name = profile.name.replace(default_location, sanitized_location_name)
                     print(f"  - Cloning profile: '{profile.name}' to '{new_profile_name}'")
                     original_profile = admin_client.service.getUserProfile(profile.name)
-                    
-                    # DEBUG: Print what the original profile actually has
-                    print(f"DEBUG: Original profile attributes: {dir(original_profile)}")
-                    
                     new_profile_obj = admin_factory.userProfile(
                         name=new_profile_name,
                         description=original_profile.description,
@@ -157,18 +143,12 @@ async def create_configuration(payload: ConfigPayload):
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> SKIPPED: Profile '{new_profile_name}' already exists.")
-                        # Still need to fetch the profile for modifications below
-                        try:
-                            original_profile = admin_client.service.getUserProfile(profile.name)
-                            print(f"DEBUG: Existing profile attributes: {dir(original_profile)}")
-                        except:
-                            continue
                     else:
                         print(f"    -> FAILED to clone profile '{profile.name}': {e.message}")
-                        continue
-                
-                # SKIP field restrictions and lookup for now until we know the correct structure
-                print(f"    -> Skipping field restrictions and lookup (debugging structure first)")
+                        
+                # NOTE: User Profile field restrictions and lookup criteria are NOT available
+                # through the AdminWebService API. These must be configured manually in the
+                # Five9 UI under User Profile settings, or may be available through a different API.
 
 
         # --- Agent Groups (uses ADMIN client) ---
@@ -365,7 +345,13 @@ async def create_configuration(payload: ConfigPayload):
             else:
                 print(f"    -> WARNING: Could not assign skill to profile: {e.message}")
 
-        return {"message": f"Successfully completed configuration for {payload.location}."}
+        return {
+            "message": f"Successfully completed configuration for {payload.location}.",
+            "manual_steps_required": [
+                "User Profile: Configure field restrictions (view/edit only fields) manually in Five9 UI",
+                "User Profile: Configure lookup criteria filter (ghlLocationId condition) manually in Five9 UI"
+            ]
+        }
 
     except Exception as e:
         print("FATAL BACKEND ERROR:")
