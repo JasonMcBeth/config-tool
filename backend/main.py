@@ -172,8 +172,8 @@ async def create_configuration(payload: ConfigPayload):
         for list_name in list_names_to_create:
             try:
                 print(f"  - Creating list: '{list_name}'")
-                # FIX: Use listInfo instead of list
-                new_list_info_obj = config_factory.listInfo(name=list_name, description=f"List for {payload.location}.")
+                # FIX: listInfo only accepts 'name' and 'size' parameters (no description)
+                new_list_info_obj = config_factory.listInfo(name=list_name, size=0)
                 config_client.service.createList(listInfo=new_list_info_obj)
                 print(f"    -> Created successfully.")
             except Fault as e:
