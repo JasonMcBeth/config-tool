@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="2.3.1") # Final version
+app = FastAPI(title="Five9 Config Backend", version="2.4.0") # Final version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -116,7 +116,10 @@ async def create_configuration(payload: ConfigPayload):
                 config_client.service.createSkill(skillInfo=new_skill_info_obj)
                 print(f"    -> Cloned successfully.")
             except Fault as e:
-                print(f"    -> FAILED to clone skill '{original_skill_name}': {e.message}")
+                if "already exists" in e.message:
+                    print(f"    -> SKIPPED: Skill '{new_skill_name}' already exists.")
+                else:
+                    print(f"    -> FAILED to clone skill '{original_skill_name}': {e.message}")
             except Exception as e:
                 print(f"    -> FAILED with unexpected error: {e}")
 
@@ -139,7 +142,10 @@ async def create_configuration(payload: ConfigPayload):
                     admin_client.service.createUserProfile(userProfile=new_profile_obj)
                     print(f"    -> Cloned successfully.")
                 except Fault as e:
-                    print(f"    -> FAILED to clone profile '{profile.name}': {e.message}")
+                    if "already exists" in e.message:
+                        print(f"    -> SKIPPED: Profile '{new_profile_name}' already exists.")
+                    else:
+                        print(f"    -> FAILED to clone profile '{profile.name}': {e.message}")
                 except Exception as e:
                     print(f"    -> FAILED with unexpected error: {e}")
 
@@ -156,7 +162,10 @@ async def create_configuration(payload: ConfigPayload):
                     admin_client.service.createAgentGroup(group=new_agent_group)
                     print(f"    -> Created successfully.")
                 except Fault as e:
-                    print(f"    -> FAILED to create group (may already exist): {e.message}")
+                    if "already exists" in e.message:
+                        print(f"    -> SKIPPED: Group '{new_group_name}' already exists.")
+                    else:
+                        print(f"    -> FAILED to create group: {e.message}")
 
         # --- Lists ---
         print(f"Step 5: Searching for Lists containing '{default_location}'...")
@@ -170,7 +179,6 @@ async def create_configuration(payload: ConfigPayload):
                 new_list_name = original_list_name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating list (simple clone): '{original_list_name}' to '{new_list_name}'")
 
-                # FINAL FIX: List operations are on the config_client
                 list_type = config_client.get_type('ns0:list')
                 new_list_obj = list_type(
                     name=new_list_name,
@@ -182,7 +190,10 @@ async def create_configuration(payload: ConfigPayload):
                 if "Manual" not in new_list_name:
                     newly_created_campaign_lists.append(new_list_name)
             except Fault as e:
-                print(f"    -> FAILED to create list '{new_list_name}': {e.message}")
+                if "already exists" in e.message:
+                    print(f"    -> SKIPPED: List '{new_list_name}' already exists.")
+                else:
+                    print(f"    -> FAILED to create list '{new_list_name}': {e.message}")
             except Exception as e:
                  print(f"    -> FAILED with unexpected error on list '{original_list_name}': {e}")
 
@@ -196,7 +207,6 @@ async def create_configuration(payload: ConfigPayload):
                 new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                 print(f"  - Manually creating campaign profile: '{cp.name}' to '{new_cp_name}'")
                 
-                # FINAL FIX: Campaign Profile operations are on the config_client
                 cp_type = config_client.get_type('ns0:campaignProfile')
                 new_cp_obj = cp_type(
                     name=new_cp_name,
@@ -206,7 +216,10 @@ async def create_configuration(payload: ConfigPayload):
 
                 print(f"    -> Created successfully.")
             except Fault as e:
-                print(f"    -> FAILED to create campaign profile '{new_cp_name}': {e.message}")
+                if "already exists" in e.message:
+                    print(f"    -> SKIPPED: Campaign Profile '{new_cp_name}' already exists.")
+                else:
+                    print(f"    -> FAILED to create campaign profile '{new_cp_name}': {e.message}")
             except Exception as e:
                 print(f"    -> FAILED with unexpected error creating campaign profile '{cp.name}': {e}")
 
@@ -219,7 +232,6 @@ async def create_configuration(payload: ConfigPayload):
                     new_camp_name = camp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Manually cloning campaign: '{camp.name}' to '{new_camp_name}' of type '{camp.type}'")
 
-                    # FINAL FIX: Implement full manual clone by fetching original object first
                     if camp.type == 'INBOUND':
                         original_campaign = admin_client.service.getInboundCampaign(camp.name)
                         original_campaign.name = new_camp_name
@@ -238,7 +250,10 @@ async def create_configuration(payload: ConfigPayload):
                     
                     print(f"    -> Cloned successfully.")
                 except Fault as e:
-                    print(f"    -> FAILED to clone campaign '{camp.name}': {e.message}")
+                    if "already exists" in e.message:
+                        print(f"    -> SKIPPED: Campaign '{new_camp_name}' already exists.")
+                    else:
+                        print(f"    -> FAILED to clone campaign '{camp.name}': {e.message}")
                 except Exception as e:
                     print(f"    -> FAILED with unexpected error on campaign '{camp.name}': {e}")
 
@@ -263,9 +278,8 @@ async def create_configuration(payload: ConfigPayload):
                     print(f"-> Inserted record: {record_to_add[0]}")
         except FileNotFoundError:
             print("-> WARNING: 'DNC Manual.csv' not found. Skipping insert.")
-        except Exception:
-            print("-> FAILED to insert lead from CSV.")
-            traceback.print_exc()
+        except Exception as e:
+            print(f"-> FAILED to insert lead from CSV: {e}")
 
         # --- Re-link Campaigns ---
         print("Step 9: Re-linking campaigns to new profiles and skills...")
@@ -283,12 +297,12 @@ async def create_configuration(payload: ConfigPayload):
 
                     print(f"  - Modifying campaign '{new_camp_name}'")
                     
-                    # FINAL FIX: Re-architected this entire block to handle API signatures correctly
+                    # FINAL FIX 2: Correctly construct modify requests
                     if camp.type == 'INBOUND':
                         if new_profile:
                             type_to_modify = admin_client.get_type("ns0:inboundCampaign")
                             fields_to_update = type_to_modify(profileName=new_profile)
-                            fields_to_update.name = new_camp_name # Set name on the object
+                            fields_to_update.name = new_camp_name
                             admin_client.service.modifyInboundCampaign(campaign=fields_to_update)
                             print(f"    -> Set Profile: '{new_profile}'")
                     
@@ -297,22 +311,18 @@ async def create_configuration(payload: ConfigPayload):
                             if camp.type == 'OUTBOUND':
                                 type_to_modify = admin_client.get_type("ns0:outboundCampaign")
                                 fields_to_update = type_to_modify(profileName=new_profile)
-                                fields_to_update.name = new_camp_name # Set name on the object
+                                fields_to_update.name = new_camp_name
                                 admin_client.service.modifyOutboundCampaign(campaign=fields_to_update)
                             else: # AUTODIAL
                                 type_to_modify = admin_client.get_type("ns0:autodialCampaign")
                                 fields_to_update = type_to_modify(profileName=new_profile)
-                                fields_to_update.name = new_camp_name # Set name on the object
+                                fields_to_update.name = new_camp_name
                                 admin_client.service.modifyAutodialCampaign(campaign=fields_to_update)
                             print(f"    -> Set Profile: '{new_profile}'")
 
-                        # Skills must be added separately for outbound/autodial
                         if new_skill:
                             admin_client.service.addSkillsToCampaign(campaignName=new_camp_name, skills=[new_skill])
                             print(f"    -> Set Skill: '{new_skill}'")
-                    else:
-                        print(f"    -> No profile or skill found on original campaign to link.")
-
 
                     if newly_created_campaign_lists and camp.type != 'INBOUND':
                         config_client.service.addListsToCampaign(
@@ -345,7 +355,7 @@ def health_check():
     return {"status": "ok", "message": "Five9 Config Backend is running."}
 
 # ==============================================================
-# 🰰 DEBUG ROUTE — List available WSDL operations
+# 🧰 DEBUG ROUTE — List available WSDL operations
 # ==============================================================
 
 @app.get("/api/wsdl")
