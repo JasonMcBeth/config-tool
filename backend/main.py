@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="4.1.0") # Final Data Type Fix
+app = FastAPI(title="Five9 Config Backend", version="4.2.0") # Final CSV Insert Fix
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -254,8 +254,8 @@ async def create_configuration(payload: ConfigPayload):
                     record_to_add = record_type(fields=[first_record["number"]])
                     list_add_obj = list_add_type(fields=['number1'], records=[record_to_add])
                     
-                    # The action itself IS on the admin_client
-                    admin_client.service.addRecordsToList(listName=manual_outbound_list_name, listAddRecords=list_add_obj)
+                    # The action itself IS ALSO on the config_client
+                    config_client.service.addRecordsToList(listName=manual_outbound_list_name, listAddRecords=list_add_obj)
                     print(f"    -> Inserted record: {first_record['number']}")
         except FileNotFoundError:
             print("    -> WARNING: 'DNC Manual.csv' not found. Skipping.")
