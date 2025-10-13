@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="1.5.1") # Incremented version
+app = FastAPI(title="Five9 Config Backend", version="1.6.0") # Incremented version
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -103,12 +103,19 @@ async def create_configuration(payload: ConfigPayload):
                 print(f"  - Manually cloning skill: '{original_skill_name}' to '{new_skill_name}'")
 
                 original_skill = config_client.service.getSkill(original_skill_name)
+                
+                # FIX: createSkill expects a 'skillInfo' object which wraps the 'skill' object.
                 skill_type = config_client.get_type('ns0:skill')
+                skill_info_type = config_client.get_type('ns0:skillInfo')
+
                 new_skill_obj = skill_type(
                     name=new_skill_name,
-                    description=original_skill.description
+                    description=original_skill.description,
+                    # Add other properties you want to copy here
                 )
-                config_client.service.createSkill(skill=new_skill_obj)
+                new_skill_info_obj = skill_info_type(skill=new_skill_obj)
+                
+                config_client.service.createSkill(skillInfo=new_skill_info_obj)
                 print(f"    -> Cloned successfully.")
             except Fault as e:
                 print(f"    -> FAILED to clone skill '{original_skill_name}': {e.message}")
@@ -161,14 +168,30 @@ async def create_configuration(payload: ConfigPayload):
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         for flist in lists_to_clone:
             try:
-                new_list_name = flist.name.replace(default_location, sanitized_location_name)
-                print(f"  - Cloning list: '{flist.name}' to '{new_list_name}'")
-                config_client.service.cloneList(name=flist.name, newName=new_list_name)
+                original_list_name = flist.name
+                new_list_name = original_list_name.replace(default_location, sanitized_location_name)
+                print(f"  - Manually cloning list: '{original_list_name}' to '{new_list_name}'")
+
+                # FIX: Implement manual clone for lists as 'cloneList' is unavailable.
+                original_list_obj = config_client.service.getList(original_list_name)
+                list_type = config_client.get_type('ns0:list')
+                new_list_obj = list_type(
+                    name=new_list_name,
+                    description=original_list_obj.description,
+                    dialing_mode=original_list_obj.dialing_mode,
+                    list_type=original_list_obj.list_type,
+                    # Copy other necessary fields from original_list_obj
+                )
+                config_client.service.createList(list=new_list_obj)
+
                 print(f"    -> Cloned successfully.")
                 if "Manual" not in new_list_name:
                     newly_created_campaign_lists.append(new_list_name)
             except Fault as e:
-                print(f"    -> FAILED to clone list '{flist.name}': {e.message}")
+                print(f"    -> FAILED to clone list '{original_list_name}': {e.message}")
+            except Exception as e:
+                 print(f"    -> FAILED with unexpected error: {e}")
+
 
         # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
