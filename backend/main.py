@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="4.0.0") # Final API Client Fix
+app = FastAPI(title="Five9 Config Backend", version="4.1.0") # Final Data Type Fix
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -166,7 +166,7 @@ async def create_configuration(payload: ConfigPayload):
                     else:
                         print(f"    -> FAILED to create group: {e.message}")
 
-        # --- Lists (FINAL FIX) ---
+        # --- Lists ---
         print("Step 5: Creating new standard lists...")
         list_names_to_create = [
             f"{sanitized_location_name}_Leads",
@@ -177,7 +177,6 @@ async def create_configuration(payload: ConfigPayload):
         for list_name in list_names_to_create:
             try:
                 print(f"  - Creating list: '{list_name}'")
-                # Object creation MUST use the config_client
                 list_type = config_client.get_type('ns0:list')
                 new_list_obj = list_type(name=list_name, description=f"List for {payload.location}.")
                 config_client.service.createList(list=new_list_obj)
@@ -190,7 +189,7 @@ async def create_configuration(payload: ConfigPayload):
         
         newly_created_campaign_lists.append(f"{sanitized_location_name}_Leads")
 
-        # --- Campaign Profiles (FINAL FIX) ---
+        # --- Campaign Profiles ---
         print(f"Step 6: Searching for Campaign Profiles containing '{default_location}'...")
         campaign_profiles_response = config_client.service.getCampaignProfiles(namePattern=search_pattern)
         if campaign_profiles_response:
@@ -200,7 +199,6 @@ async def create_configuration(payload: ConfigPayload):
                     new_cp_name = cp.name.replace(default_location, sanitized_location_name)
                     print(f"  - Creating campaign profile: '{cp.name}' to '{new_cp_name}'")
                     
-                    # Object creation MUST use the config_client
                     cp_type = config_client.get_type('ns0:campaignProfile')
                     new_cp_obj = cp_type(name=new_cp_name, description=cp.description)
                     config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
@@ -241,7 +239,7 @@ async def create_configuration(payload: ConfigPayload):
                     else:
                         print(f"    -> FAILED to clone campaign '{camp.name}': {e.message}")
 
-        # --- CSV Lead Insert ---
+        # --- CSV Lead Insert (FINAL FIX) ---
         manual_outbound_list_name = f"{sanitized_location_name}_Manual_Outbound"
         print(f"Step 8: Inserting lead from 'DNC Manual.csv' into '{manual_outbound_list_name}'...")
         try:
@@ -249,12 +247,14 @@ async def create_configuration(payload: ConfigPayload):
             with open(csv_path, mode="r", encoding="utf-8") as csvfile:
                 first_record = next(csv.DictReader(csvfile), None)
                 if first_record and "number" in first_record:
-                    record_type = admin_client.get_type('ns0:record')
-                    list_add_type = admin_client.get_type('ns0:listAddRecords')
+                    # Data types MUST be from the config_client's WSDL
+                    record_type = config_client.get_type('ns0:record')
+                    list_add_type = config_client.get_type('ns0:listAddRecords')
                     
                     record_to_add = record_type(fields=[first_record["number"]])
                     list_add_obj = list_add_type(fields=['number1'], records=[record_to_add])
                     
+                    # The action itself IS on the admin_client
                     admin_client.service.addRecordsToList(listName=manual_outbound_list_name, listAddRecords=list_add_obj)
                     print(f"    -> Inserted record: {first_record['number']}")
         except FileNotFoundError:
@@ -262,7 +262,7 @@ async def create_configuration(payload: ConfigPayload):
         except Exception as e:
             print(f"    -> FAILED to insert lead from CSV: {e}")
 
-        # --- Re-link Campaigns (FINAL FIX) ---
+        # --- Re-link Campaigns ---
         print("Step 9: Re-linking campaigns to new profiles, skills, and lists...")
         if campaigns_to_clone:
             for camp in campaigns_to_clone:
