@@ -28,7 +28,7 @@ CONFIG_WSDL = "https://api.five9.com/wsadmin/v12/ConfigurationWebService?wsdl"
 # 🚀 FASTAPI SETUP
 # ==============================================================
 
-app = FastAPI(title="Five9 Config Backend", version="6.0.1")
+app = FastAPI(title="Five9 Config Backend", version="6.1.0")
 
 frontend_origin = os.getenv("FRONTEND_URL", "").strip()
 origins = [
@@ -55,6 +55,7 @@ class ConfigPayload(BaseModel):
     password: str
     location: str
     timezone: str
+    ghlLocationId: str  # NEW: For Contact Record Lookup Condition
 
 # ==============================================================
 # 🧠 MAIN ENDPOINT
@@ -138,6 +139,42 @@ async def create_configuration(payload: ConfigPayload):
                     )
                     admin_client.service.createUserProfile(userProfile=new_profile_obj)
                     print(f"    -> Cloned successfully.")
+                    
+                    # Enable field restrictions and copy data fields
+                    try:
+                        if hasattr(original_profile, 'crmViewOnlyFields') and original_profile.crmViewOnlyFields:
+                            print(f"    -> Copying CRM field restrictions...")
+                            admin_client.service.modifyUserProfile(userProfile=new_profile_obj)
+                            admin_client.service.modifyUserProfileUserList(
+                                userProfileName=new_profile_name,
+                                crmViewOnlyFields=original_profile.crmViewOnlyFields
+                            )
+                            print(f"    -> Field restrictions applied.")
+                    except Exception as field_error:
+                        print(f"    -> WARNING: Could not copy field restrictions: {field_error}")
+                    
+                    # Enable "Users can perform Lookup" and add ghlLocationId condition
+                    try:
+                        print(f"    -> Enabling Contact Record Lookup with ghlLocationId condition...")
+                        # Create the lookup criteria with ghlLocationId condition
+                        lookup_criterion = admin_factory.crmFieldCriterion(
+                            fieldName='ghlLocationId',
+                            operator='EQUAL_TO',
+                            value=payload.ghlLocationId
+                        )
+                        lookup_criteria = admin_factory.crmLookupCriteria(
+                            criteria=[lookup_criterion]
+                        )
+                        
+                        # Modify the profile to enable lookup with the criteria
+                        profile_to_modify = admin_client.service.getUserProfile(new_profile_name)
+                        profile_to_modify.allowCrmLookup = True
+                        profile_to_modify.crmLookupCriteria = lookup_criteria
+                        admin_client.service.modifyUserProfile(userProfile=profile_to_modify)
+                        print(f"    -> Lookup enabled with condition: (ghlLocationId = {payload.ghlLocationId})")
+                    except Exception as lookup_error:
+                        print(f"    -> WARNING: Could not enable lookup: {lookup_error}")
+                        
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> SKIPPED: Profile '{new_profile_name}' already exists.")
@@ -195,6 +232,24 @@ async def create_configuration(payload: ConfigPayload):
                     new_cp_obj = config_factory.campaignProfileInfo(name=new_cp_name, description=cp.description)
                     config_client.service.createCampaignProfile(campaignProfile=new_cp_obj)
                     print(f"    -> Created successfully.")
+                    
+                    # Copy campaign profile filters from source to new profile
+                    try:
+                        print(f"    -> Copying campaign profile filters...")
+                        original_filter = config_client.service.getCampaignProfileFilter(cp.name)
+                        
+                        if original_filter and hasattr(original_filter, 'criteria'):
+                            # Apply the same filter criteria to the new campaign profile
+                            config_client.service.modifyCampaignProfileCrmCriteria(
+                                campaignProfileName=new_cp_name,
+                                crmCriteria=original_filter.criteria
+                            )
+                            print(f"    -> Filters copied successfully.")
+                        else:
+                            print(f"    -> No filters found on source profile.")
+                    except Exception as filter_error:
+                        print(f"    -> WARNING: Could not copy filters: {filter_error}")
+                        
                 except Fault as e:
                     if "already exists" in e.message:
                         print(f"    -> SKIPPED: Profile '{new_cp_name}' already exists.")
@@ -300,7 +355,13 @@ async def create_configuration(payload: ConfigPayload):
         print(f"Step 10: Assigning '{blended_skill_name}' to User Profile...")
         new_user_profile_name = f"{sanitized_location_name}_ISRs"
         try:
-            admin_client.service.modifyUserProfileSkills(userProfileName=new_user_profile_name, skills=[blended_skill_name])
+            # Using addSkills and removeSkills - empty array means "remove nothing"
+            # This is safe and won't remove existing skills
+            admin_client.service.modifyUserProfileSkills(
+                userProfileName=new_user_profile_name, 
+                addSkills=[blended_skill_name],
+                removeSkills=[]  # Empty array = remove zero skills (safe)
+            )
             print(f"    -> Successfully assigned '{blended_skill_name}' to profile '{new_user_profile_name}'.")
         except Fault as e:
             if "already" in e.message.lower():
